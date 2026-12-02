@@ -1,10 +1,24 @@
-from threading import Thread
-from datetime import datetime
-import time
+"""Transactional email, plus the signed tokens those emails carry.
 
+Emails go out through the providers named in EMAIL_PROVIDERS, in order
+(default "mailtrap,brevo"). If a provider fails, the next one is tried.
+When a provider says its sending limit is reached, it is skipped until
+the time it gives (or for an hour) instead of being asked for every email.
+Every email is recorded in email_deliveries with the provider that sent
+it, so you can see how much went through each one.
+"""
+import re
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from threading import Lock, Thread
+from uuid import uuid4
+
+import requests
 from flask import current_app, render_template
 from mailtrap import Mail, Address, MailtrapClient
-from requests.exceptions import RequestException, SSLError, ConnectionError
+from mailtrap.exceptions import APIError
+from requests.exceptions import RequestException
 
 from app.security import (
     EMAIL_CONFIRMATION,
@@ -17,9 +31,13 @@ from app.security import (
     sign_token,
 )
 
-# Retry configuration
+# Network errors are retried with the same provider: 1s, 2s, then give up
 MAX_RETRIES = 3
-RETRY_DELAY_BASE = 1  # Base delay in seconds (will be multiplied exponentially)
+RETRY_DELAY_BASE = 1
+
+DEFAULT_PROVIDERS = 'mailtrap,brevo'
+# How long to skip a provider that hit its limit without saying when to retry
+DEFAULT_LIMIT_PAUSE = timedelta(hours=1)
 
 
 def generate_confirmation_token(email):
@@ -83,83 +101,228 @@ def verify_password_reset_token(token, expiration=TOKEN_MAX_AGE_SECONDS):
     return user
 
 
-def get_mailtrap_client():
-    """
-    Get the Mailtrap client instance.
+@dataclass
+class OutgoingEmail:
+    to: list
+    subject: str
+    html: str
+    template: str
+    sender_email: str
+    sender_name: str
+    category: str
 
-    :return: MailtrapClient - The Mailtrap client
-    """
-    api_token = current_app.config.get('MAILTRAP_API_TOKEN')
-    if not api_token:
-        raise ValueError("MAILTRAP_API_TOKEN is not configured")
-    return MailtrapClient(token=api_token)
+
+class ProviderNotConfigured(Exception):
+    """The provider has no credentials here; skip it quietly."""
 
 
-def send_with_retry(client, mail_message, app):
-    """
-    Send an email with retry logic and exponential backoff.
-    
-    :param client: MailtrapClient - The Mailtrap client instance
-    :param mail_message: Mail - The Mailtrap Mail object
-    :param app: Flask - The Flask app object for logging
-    :return: tuple - (success: bool, response: any)
-    """
-    last_exception = None
-    
+class ProviderLimitReached(Exception):
+    """The provider won't send more for now (daily limit, credits used up)."""
+
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+# Providers that hit their limit, and when to try them again. Kept per
+# process; each worker finds out with its first refused email.
+_paused_until = {}
+_paused_lock = Lock()
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _parse_retry_after(text):
+    """Read "retry in 8h41m44s" from a provider's message."""
+    match = re.search(r'retry in\s*(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?', text or '')
+    if not match or not any(match.groups()):
+        return None
+    hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    return timedelta(hours=hours, minutes=minutes, seconds=seconds)
+
+
+def _pause(name, until):
+    with _paused_lock:
+        _paused_until[name] = until
+
+
+def _paused(name):
+    with _paused_lock:
+        until = _paused_until.get(name)
+        if until and until <= _now():
+            del _paused_until[name]
+            return None
+        return until
+
+
+def _send_mailtrap(app, email):
+    token = app.config.get('MAILTRAP_API_TOKEN')
+    if not token:
+        raise ProviderNotConfigured('MAILTRAP_API_TOKEN is not set')
+    mail = Mail(
+        sender=Address(email=email.sender_email, name=email.sender_name),
+        to=[Address(email=address) for address in email.to],
+        subject=email.subject,
+        html=email.html,
+        category=email.category,
+    )
+    try:
+        response = MailtrapClient(token=token).send(mail)
+    except APIError as e:
+        message = str(e)
+        if e.status == 429 or 'limit' in message.lower():
+            raise ProviderLimitReached(message, _parse_retry_after(message)) from e
+        raise
+    ids = response.get('message_ids') if isinstance(response, dict) else None
+    return ','.join(ids) if ids else None
+
+
+def _send_brevo(app, email):
+    key = app.config.get('BREVO_API_KEY')
+    if not key:
+        raise ProviderNotConfigured('BREVO_API_KEY is not set')
+    url = (app.config.get('BREVO_API_URL') or 'https://api.brevo.com/v3').rstrip('/') + '/smtp/email'
+    response = requests.post(url, timeout=15, headers={
+        'api-key': key, 'accept': 'application/json', 'content-type': 'application/json',
+    }, json={
+        'sender': {'email': email.sender_email, 'name': email.sender_name},
+        'to': [{'email': address} for address in email.to],
+        'subject': email.subject,
+        'htmlContent': email.html,
+        'tags': [email.category, email.template],
+    })
+    if response.status_code in (402, 429):
+        raise ProviderLimitReached(f'{response.status_code} {response.text[:300]}')
+    if response.status_code >= 400:
+        raise RuntimeError(f'{response.status_code} {response.text[:300]}')
+    return (response.json() if response.content else {}).get('messageId')
+
+
+PROVIDERS = {
+    'mailtrap': _send_mailtrap,
+    'brevo': _send_brevo,
+}
+
+
+def _provider_order(app):
+    names = (app.config.get('EMAIL_PROVIDERS') or DEFAULT_PROVIDERS).split(',')
+    return [name.strip().lower() for name in names if name.strip().lower() in PROVIDERS]
+
+
+def _send_with_retry(app, name, email):
+    """Send through one provider, retrying network errors."""
     for attempt in range(MAX_RETRIES):
         try:
-            response = client.send(mail_message)
-            return True, response
-        except (SSLError, ConnectionError, RequestException) as e:
-            last_exception = e
-            if attempt < MAX_RETRIES - 1:
-                delay = RETRY_DELAY_BASE * (2 ** attempt)  # Exponential backoff: 1s, 2s, 4s
-                app.logger.warning(
-                    f"Email send attempt {attempt + 1}/{MAX_RETRIES} failed: {e}. "
-                    f"Retrying in {delay}s..."
-                )
-                time.sleep(delay)
-            else:
-                app.logger.error(
-                    f"Email send failed after {MAX_RETRIES} attempts: {e}"
-                )
+            return PROVIDERS[name](app, email)
+        except RequestException as e:
+            if attempt == MAX_RETRIES - 1:
+                raise
+            delay = RETRY_DELAY_BASE * (2 ** attempt)
+            app.logger.warning(f'[email] {name} attempt {attempt + 1}/{MAX_RETRIES} failed: {e}. '
+                               f'Retrying in {delay}s')
+            time.sleep(delay)
+
+
+def _record(app, email, status, provider=None, message_id=None, fell_back=False, errors=()):
+    """Write the outcome to email_deliveries, outside the caller's session."""
+    from app import db
+    from app.models import EmailDelivery
+
+    now = _now()
+    try:
+        with db.engine.begin() as conn:
+            conn.execute(EmailDelivery.__table__.insert().values(
+                id=str(uuid4()),
+                created_at=now,
+                updated_at=now,
+                template=email.template[:128],
+                subject=email.subject[:255],
+                recipients=', '.join(email.to)[:1024],
+                status=status,
+                provider=provider,
+                provider_message_id=(message_id or None) and str(message_id)[:255],
+                fell_back=fell_back,
+                error='; '.join(errors)[:1024] or None,
+            ))
+    except Exception as e:
+        # Tracking must never stop an email
+        app.logger.error(f'[email] could not record delivery of {email.template}: {e}')
+
+
+def deliver(app, email):
+    """
+    Send through the first provider that accepts the email, and record it.
+
+    :return: bool - True if a provider accepted the email
+    """
+    order = _provider_order(app)
+    errors = []
+    for name in order:
+        paused_until = _paused(name)
+        if paused_until:
+            errors.append(f'{name}: skipped, limit reached until {paused_until:%Y-%m-%d %H:%M} UTC')
+            continue
+        try:
+            message_id = _send_with_retry(app, name, email)
+        except ProviderNotConfigured:
+            continue
+        except ProviderLimitReached as e:
+            until = _now() + (e.retry_after or DEFAULT_LIMIT_PAUSE)
+            _pause(name, until)
+            app.logger.warning(f'[email] {name} limit reached; skipping it until {until:%Y-%m-%d %H:%M} UTC: {e}')
+            errors.append(f'{name}: limit reached: {e}')
+            continue
         except Exception as e:
-            # Non-retryable error
-            app.logger.error(f"Failed to send email via Mailtrap: {e}")
-            return False, None
-    
-    return False, last_exception
+            app.logger.error(f'[email] {name} failed to send {email.template}: {e}')
+            errors.append(f'{name}: {e}')
+            continue
+
+        fell_back = name != order[0]
+        app.logger.info(f'[email] sent {email.template} via {name}'
+                        f'{" (fallback)" if fell_back else ""}: {message_id}')
+        _record(app, email, 'sent', provider=name, message_id=message_id,
+                fell_back=fell_back, errors=errors)
+        return True
+
+    app.logger.error(f'[email] could not send {email.template} to {len(email.to)} recipient(s): '
+                     f'{"; ".join(errors) or "no email provider is configured"}')
+    _record(app, email, 'failed', errors=errors or ['no email provider is configured'])
+    return False
 
 
-def send_async_email(app, mail_message):
-    """
-    Asynchronously sends an email using Mailtrap SDK within the given Flask
-        app context. Includes retry logic for transient network errors.
+def _build_email(app, to, subject, template, kwargs):
+    template_context = {
+        'app_name': app.config.get('APP_NAME', 'StudentX'),
+        'frontend_url': app.config.get('FRONTEND_URL', 'https://studentx.co.ke'),
+        'backend_url': app.config.get('BACKEND_URL', 'https://api.studentx.co.ke'),
+        'current_year': datetime.now().year,
+        **kwargs
+    }
+    return OutgoingEmail(
+        to=list(to),
+        subject=subject,
+        html=render_template(template + '.html', **template_context),
+        template=template,
+        sender_email=app.config.get('MAIL_DEFAULT_SENDER_EMAIL', 'info@studentx.co.ke'),
+        sender_name=app.config.get('MAIL_DEFAULT_SENDER_NAME', 'StudentX'),
+        category=app.config.get('APP_NAME', 'StudentX'),
+    )
 
-    :param app: Flask - The Flask app object
-    :param mail_message: Mail - The Mailtrap Mail object containing email details
-    """
+
+def send_async_email(app, email):
+    """Send an email from a background thread."""
     with app.app_context():
         if app.config.get('TESTING'):
-            # In testing mode, log the email instead of sending it
-            app.logger.info(
-                f"[TEST MODE] Email would be sent to: {mail_message.to}")
+            app.logger.info(f"[TEST MODE] Email would be sent to: {email.to}")
             return True
-
-        try:
-            client = get_mailtrap_client()
-            success, response = send_with_retry(client, mail_message, app)
-            if success:
-                app.logger.info(f"Email sent successfully: {response}")
-            return success
-        except Exception as e:
-            app.logger.error(f"Failed to send email via Mailtrap: {e}")
-            return False
+        return deliver(app, email)
 
 
 def send_email(to, subject, template, **kwargs):
     """
-    Asynchronously sends an email using Mailtrap SDK with support for HTML templates.
+    Send an email in the background, with HTML templates.
 
     :param to: list - A list of email recipients
     :param subject: str - Email subject
@@ -171,46 +334,16 @@ def send_email(to, subject, template, **kwargs):
     :return thread: Thread - Represents the asynchronous email sending process
     """
     app = current_app._get_current_object()
-
-    # Get configuration values for template context
-    template_context = {
-        'app_name': app.config.get('APP_NAME', 'StudentX'),
-        'frontend_url': app.config.get('FRONTEND_URL', 'https://studentx.co.ke'),
-        'backend_url': app.config.get('BACKEND_URL', 'https://api.studentx.co.ke'),
-        'current_year': datetime.now().year,
-        **kwargs
-    }
-
-    # Render the HTML template
-    rendered_html = render_template(template + '.html', **template_context)
-
-    # Get sender configuration
-    sender_email = app.config.get(
-        'MAIL_DEFAULT_SENDER_EMAIL', 'info@studentx.co.ke')
-    sender_name = app.config.get('MAIL_DEFAULT_SENDER_NAME', 'StudentX')
-
-    # Build recipient list
-    recipients = [Address(email=email) for email in to]
-
-    # Create Mailtrap Mail object
-    mail_message = Mail(
-        sender=Address(email=sender_email, name=sender_name),
-        to=recipients,
-        subject=subject,
-        html=rendered_html,
-        category=app.config.get('APP_NAME', 'StudentX')
-    )
-
-    thread = Thread(target=send_async_email, args=[app, mail_message])
+    email = _build_email(app, to, subject, template, kwargs)
+    thread = Thread(target=send_async_email, args=[app, email])
     thread.start()
-
     return thread
 
 
 def send_email_sync(to, subject, template, **kwargs):
     """
-    Synchronously sends an email using Mailtrap SDK with support for HTML templates.
-    Use this when you need to wait for the email to be sent and get the result.
+    Send an email and wait for the result. Use this when you need to know
+    whether it went.
 
     :param to: list - A list of email recipients
     :param subject: str - Email subject
@@ -227,41 +360,4 @@ def send_email_sync(to, subject, template, **kwargs):
         app.logger.info(f"[TEST MODE] Email would be sent to: {to}")
         return True
 
-    # Get configuration values for template context
-    template_context = {
-        'app_name': app.config.get('APP_NAME', 'StudentX'),
-        'frontend_url': app.config.get('FRONTEND_URL', 'https://studentx.co.ke'),
-        'backend_url': app.config.get('BACKEND_URL', 'https://api.studentx.co.ke'),
-        'current_year': datetime.now().year,
-        **kwargs
-    }
-
-    # Render the HTML template
-    rendered_html = render_template(template + '.html', **template_context)
-
-    # Get sender configuration
-    sender_email = app.config.get(
-        'MAIL_DEFAULT_SENDER_EMAIL', 'info@studentx.co.ke')
-    sender_name = app.config.get('MAIL_DEFAULT_SENDER_NAME', 'StudentX')
-
-    # Build recipient list
-    recipients = [Address(email=email) for email in to]
-
-    # Create Mailtrap Mail object
-    mail_message = Mail(
-        sender=Address(email=sender_email, name=sender_name),
-        to=recipients,
-        subject=subject,
-        html=rendered_html,
-        category=app.config.get('APP_NAME', 'StudentX')
-    )
-
-    try:
-        client = get_mailtrap_client()
-        success, response = send_with_retry(client, mail_message, current_app._get_current_object())
-        if success:
-            app.logger.info(f"Email sent successfully: {response}")
-        return success
-    except Exception as e:
-        app.logger.error(f"Failed to send email via Mailtrap: {e}")
-        return False
+    return deliver(app, _build_email(app, to, subject, template, kwargs))

@@ -181,9 +181,41 @@ they start with the development settings instead:
 FLASK_ENV=production .venv/bin/flask --app wsgi drops seed-studentxmas
 ```
 
+## Transactional email (Mailtrap, then Brevo)
+
+Account and verification emails go out through Mailtrap. If Mailtrap
+refuses one, the same email is sent through Brevo instead, using the
+`BREVO_API_KEY` below. When Mailtrap says its daily limit is reached, the
+backend stops asking it until the time Mailtrap gives (an hour if it gives
+none), and Brevo sends everything in the meantime.
+
+Brevo's free plan allows 300 emails a day, shared with campaigns. Days
+when Brevo takes over use up campaign allowance.
+
+| Setting | Value |
+| --- | --- |
+| `MAILTRAP_API_TOKEN` | Mailtrap > Sending Domains > API |
+| `EMAIL_PROVIDERS` | optional, the order to try them in; default `mailtrap,brevo`. `brevo,mailtrap` makes Brevo first |
+
+Every email is recorded in the `email_deliveries` table: which provider sent
+it, whether it fell back, and what failed on the way. For example, emails
+per day and provider over the last week:
+
+```sql
+SELECT DATE(created_at) AS day, status, provider, fell_back, COUNT(*)
+FROM email_deliveries
+WHERE created_at >= UTC_TIMESTAMP() - INTERVAL 7 DAY
+GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3;
+```
+
+On staging, `POST http://fakes:9000/mailtrap/limit?on=1` makes the Mailtrap
+stand-in refuse sends as if the limit was reached (`on=0` lifts it), and
+`GET /mail` shows which provider each message went through.
+
 ## Promotional email (Brevo)
 
-The backend sends transactional email only (Mailtrap). Promotional email is
+The backend sends transactional email (Mailtrap, with Brevo as backup; see
+above). Promotional email is
 sent from Brevo, to the members who agreed to it. Members who had an account
 before consent was asked are opted in; new members opt in at sign-up, and
 anyone can change it on their profile.
