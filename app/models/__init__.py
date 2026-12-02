@@ -25,3 +25,4 @@ from app.models.campaign import \
     DropRun as DropRun, \
     DropPick as DropPick, \
     CrewMember as CrewMember
+from app.models.email_delivery import EmailDelivery as EmailDelivery

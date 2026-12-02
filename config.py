@@ -111,6 +111,10 @@ class Config:
         "CELERY_RESULT_BACKEND", "redis://localhost:6379/0"
     )
 
+    # Email providers to try, in order (see app/email.py). Brevo uses
+    # BREVO_API_KEY below, so it also sends when Mailtrap can't.
+    EMAIL_PROVIDERS = os.environ.get("EMAIL_PROVIDERS", "mailtrap,brevo")
+
     # Brevo marketing list (see app/brevo.py); unset means no syncing
     BREVO_API_KEY = os.environ.get("BREVO_API_KEY")
     BREVO_LIST_ID = os.environ.get("BREVO_LIST_ID")

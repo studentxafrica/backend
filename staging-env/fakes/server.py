@@ -6,6 +6,10 @@ uploads to the real Cloudinary account or emails real people.
   (production logs show about 2 s per ID photo).
 - Mailtrap sends: keep every message so tests can read it, e.g. to follow a
   password-reset link. GET /mail?to=<address> lists them; DELETE /mail clears.
+  POST /mailtrap/limit?on=1 makes sends fail as if the daily limit was
+  reached (on=0 lifts it), to try the fallback to Brevo.
+- Brevo transactional sends (/brevo/v3/smtp/email) go into the same mail
+  list, marked with the provider that sent them.
 - Brevo contacts API (/brevo/v3/...): the calls the member sync makes, kept
   in memory. GET /brevo/contacts shows every contact; POST
   /brevo/unsubscribe?email=<address> marks one as unsubscribed, as if they
@@ -26,6 +30,7 @@ PORT = int(os.environ.get("PORT", "9000"))
 mail: list[dict] = []
 mail_lock = threading.Lock()
 stats = {"uploads": 0, "upload_bytes": 0, "mails": 0}
+mailtrap_limited = threading.Event()
 # email -> {"email", "attributes", "listIds", "emailBlacklisted"}
 brevo_contacts: dict[str, dict] = {}
 brevo_lock = threading.Lock()
@@ -113,6 +118,20 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/brevo/"):
             data = json.loads(body or b"{}")
+            if path == "/brevo/v3/smtp/email":
+                record = {
+                    "id": f"<{uuid.uuid4().hex}@staging>",
+                    "provider": "brevo",
+                    "to": [r.get("email") for r in data.get("to", [])],
+                    "subject": data.get("subject"),
+                    "html": data.get("htmlContent"),
+                    "text": data.get("textContent"),
+                    "received_at": time.time(),
+                }
+                with mail_lock:
+                    mail.append(record)
+                stats["mails"] += 1
+                return self._json(201, {"messageId": record["id"]})
             with brevo_lock:
                 if path == "/brevo/v3/contacts":
                     _brevo_upsert(data["email"], data.get("attributes"), data.get("listIds", []),
@@ -157,10 +176,20 @@ class Handler(BaseHTTPRequestHandler):
                 "url": url, "secure_url": url,
             })
 
+        if path == "/mailtrap/limit":
+            on = parse_qs(url.query).get("on", ["1"])[0] not in ("0", "false")
+            mailtrap_limited.set() if on else mailtrap_limited.clear()
+            return self._json(200, {"limited": on})
+
         if path == "/api/send":
+            if mailtrap_limited.is_set():
+                return self._json(403, {"errors": [
+                    "Your account has reached its daily sending limit. "
+                    "Please upgrade your plan or retry in 0h1m0s."]})
             message = json.loads(body or b"{}")
             record = {
                 "id": uuid.uuid4().hex,
+                "provider": "mailtrap",
                 "to": [r.get("email") for r in message.get("to", [])],
                 "subject": message.get("subject"),
                 "html": message.get("html"),
