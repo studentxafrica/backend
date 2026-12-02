@@ -5,7 +5,7 @@ from flask import jsonify
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, extract, case, and_, or_, distinct
 from sqlalchemy.sql import label
-from app.models import Administrator, Consumer, Merchant, Coupon, Offer, Category, Store, OfferView
+from app.models import Administrator, Consumer, Merchant, Coupon, Offer, Category, Store, OfferView, VerificationRequest
 from app.models.student_business_application import (
     APPLICATION_STATUS,
     StudentBusinessApplication,
@@ -341,6 +341,27 @@ def get_dashboard_data():
     })
 
 
+def _student_status_filters():
+    """Conditions for the student list's filter tabs."""
+    approved = Consumer.verification_status == VerificationRequestStatus.APPROVED
+    has_unreviewed_upload = db.session.query(VerificationRequest.id).filter(
+        VerificationRequest.user_id == Consumer.id,
+        VerificationRequest.status == 'pending',
+    ).correlate(Consumer).exists()
+    # Documents uploaded and waiting for an admin. Checked against the uploads
+    # too, so a student whose status was reset still shows up here.
+    review = and_(~approved, or_(
+        Consumer.verification_status == VerificationRequestStatus.IN_PROGRESS,
+        has_unreviewed_upload,
+    ))
+    return {
+        'review': review,
+        # Waiting on the student
+        'unverified': and_(~approved, ~review),
+        'verified': approved,
+    }
+
+
 @admin.route('/users', methods=['GET'])
 @roles_required('admin')
 def get_user_management_data():
@@ -350,6 +371,10 @@ def get_user_management_data():
     search_term = request.args.get('search', '')
     # 'students' or 'merchants'
     user_type = request.args.get('type', 'students')
+    # Students only: 'review', 'unverified', 'verified' or 'all'
+    status_filter = request.args.get('status', 'all')
+    page = max(request.args.get('page', 1, type=int) or 1, 1)
+    per_page = min(max(request.args.get('per_page', 25, type=int) or 25, 1), 100)
 
     # Base stats
     stats = {
@@ -408,17 +433,47 @@ def get_user_management_data():
             Coupon, Coupon.consumer_id == Consumer.id
         )
 
+        search_filter = None
         if search_term:
-            query = query.filter(
-                or_(
-                    Consumer.first_name.ilike(f'%{search_term}%'),
-                    Consumer.last_name.ilike(f'%{search_term}%'),
-                    Consumer.email.ilike(f'%{search_term}%'),
-                    Consumer.school.ilike(f'%{search_term}%')
-                )
+            search_filter = or_(
+                Consumer.first_name.ilike(f'%{search_term}%'),
+                Consumer.last_name.ilike(f'%{search_term}%'),
+                Consumer.email.ilike(f'%{search_term}%'),
+                Consumer.school.ilike(f'%{search_term}%')
             )
-        users: List[Consumer] = query.group_by(Consumer.id).order_by(
-            Consumer.created_at.desc()).limit(100).all()
+            query = query.filter(search_filter)
+
+        # How many students match the search in each filter tab
+        status_filters = _student_status_filters()
+        counts_query = db.session.query(
+            func.count(Consumer.id),
+            *[func.coalesce(func.sum(case((condition, 1), else_=0)), 0)
+              for condition in status_filters.values()]
+        )
+        if search_filter is not None:
+            counts_query = counts_query.filter(search_filter)
+        all_count, *group_counts = counts_query.one()
+        counts = {group: int(n) for group, n in zip(status_filters, group_counts)}
+        counts['all'] = int(all_count)
+
+        if status_filter in status_filters:
+            query = query.filter(status_filters[status_filter])
+        total = counts.get(status_filter, counts['all'])
+
+        # Latest document upload, so reviews can be worked oldest first
+        submitted_at = db.session.query(func.max(VerificationRequest.created_at)) \
+            .filter(VerificationRequest.user_id == Consumer.id) \
+            .correlate(Consumer).scalar_subquery()
+        query = query.add_columns(
+            submitted_at.label('submitted_at'),
+            status_filters['review'].label('awaiting_review'),
+        ).group_by(Consumer.id)
+        if status_filter == 'review':
+            query = query.order_by(submitted_at.asc(), Consumer.created_at.asc())
+        else:
+            query = query.order_by(Consumer.created_at.desc())
+
+        users: List[Consumer] = query.offset((page - 1) * per_page).limit(per_page).all()
 
         user_data = [{
             'id': user.id,
@@ -436,8 +491,16 @@ def get_user_management_data():
             'couponsUsed': user.coupons_used or 0,
             'totalSavings': float(user.total_savings or 0),
             'joinDate': user.created_at.isoformat(),
+            'awaitingReview': bool(user.awaiting_review),
+            'submittedAt': user.submitted_at.replace(tzinfo=timezone.utc).isoformat() if user.submitted_at else None,
             'type': 'student'
         } for user in users]
+        pagination = {
+            'page': page,
+            'perPage': per_page,
+            'total': total,
+            'pages': max((total + per_page - 1) // per_page, 1),
+        }
 
     else:
         # Merchants query
@@ -494,11 +557,15 @@ def get_user_management_data():
             'type': 'merchant'
         } for m in merchants]
 
-    return jsonify({
+    response = {
         'stats': stats,
         'users': user_data,
         'success': True
-    })
+    }
+    if user_type == 'students':
+        response['pagination'] = pagination
+        response['counts'] = counts
+    return jsonify(response)
 
 
 @admin.route('/users/<user_id>/request-verification', methods=['POST'])
