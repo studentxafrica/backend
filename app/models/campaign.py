@@ -62,6 +62,7 @@ class Drop(BaseModel, db.Model):
     campaign = relationship("Campaign", back_populates="drops")
     picks = relationship("DropPick", back_populates="drop")
     run = relationship("DropRun", back_populates="drop", uselist=False)
+    reshuffles = relationship("DropReshuffle", back_populates="drop", order_by="DropReshuffle.reshuffled_at")
 
     @property
     def is_crew(self) -> bool:
@@ -98,6 +99,27 @@ class DropRun(BaseModel, db.Model):
     approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     drop = relationship("Drop", back_populates="run")
+
+
+class DropReshuffle(BaseModel, db.Model):
+    """
+    A redraw of some or all of a drop's selected winners, made before they
+    were approved. Kept alongside the DropRun so every change to the winners
+    can be traced.
+    """
+    __tablename__ = "drop_reshuffles"
+
+    drop_id: Mapped[str] = mapped_column(String(64), ForeignKey("drops.id"), nullable=False)
+    reshuffled_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    reshuffled_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    # Comma-separated consumer IDs: the winners taken out, and the members drawn in.
+    replaced_ids: Mapped[str] = mapped_column(Text, nullable=False)
+    drawn_ids: Mapped[str] = mapped_column(Text, nullable=False)
+    # The pool this redraw chose from, which leaves out everyone already selected.
+    eligible_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    eligible_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    drop = relationship("Drop", back_populates="reshuffles")
 
 
 class DropPick(BaseModel, db.Model):

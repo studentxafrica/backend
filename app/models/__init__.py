@@ -23,6 +23,7 @@ from app.models.campaign import \
     Drop as Drop, \
     CampaignMember as CampaignMember, \
     DropRun as DropRun, \
+    DropReshuffle as DropReshuffle, \
     DropPick as DropPick, \
     CrewMember as CrewMember
 from app.models.email_delivery import EmailDelivery as EmailDelivery
