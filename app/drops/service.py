@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 
 from flask import current_app
 from sqlalchemy import func
@@ -15,7 +16,7 @@ from app import db
 from app.models import Consumer
 from app.models.campaign import (DROP_STATUS, FULFILMENT_STATUS, Campaign,
                                  CampaignMember, CrewMember, Drop, DropPick,
-                                 DropRun)
+                                 DropReshuffle, DropRun)
 
 PASS_CODE_SECONDS = 30
 # How late a pick can be before it counts as missed (alerts, admin screen).
@@ -152,6 +153,76 @@ def approve_pick(drop_id: str, approved_by: str, now: datetime | None = None) ->
         db.session.commit()
     notify_picked(run.drop)
     return run
+
+
+def reshuffle_pick(drop_id: str, pick_ids: list[str] | None, reshuffled_by: str,
+                   now: datetime | None = None) -> DropReshuffle:
+    """
+    Draw new members in place of some or all of a drop's selected winners,
+    before they are approved. `pick_ids` names the picks to replace; None
+    replaces every one and also draws for perks the first pick left unawarded.
+
+    Everyone selected for the drop, kept or replaced, is left out of the new
+    draw, so a replaced winner always goes to someone new. A replaced pick
+    keeps its row (and its place in the admin list) with the new member in it.
+    """
+    now = now or utcnow()
+    drop = db.session.query(Drop).filter_by(id=drop_id).with_for_update().first()
+    if not drop:
+        raise DropError("Drop not found", 404)
+    run = db.session.query(DropRun).filter_by(drop_id=drop.id).with_for_update().first()
+    if not run:
+        raise DropError("Winners have not been picked yet", 409)
+    if run.approved_at:
+        raise DropError("These winners are already approved and notified, so they can't be reshuffled", 409)
+
+    selected = list(drop.picks)
+    if pick_ids is None:
+        replacing, extra = selected, max(drop.quantity - len(selected), 0)
+    else:
+        wanted = set(pick_ids)
+        replacing = [p for p in selected if p.id in wanted]
+        if not wanted or len(replacing) != len(wanted):
+            raise DropError("Choose winners who are selected for this drop", 400)
+        extra = 0
+
+    replaced = [p.consumer_id for p in replacing]
+    taken = {p.consumer_id for p in selected}
+    pool = [c for c in eligible_member_ids(drop) if c not in taken]
+    drawn = secrets.SystemRandom().sample(pool, min(len(replacing) + extra, len(pool)))
+
+    removed = 0
+    for pick, consumer_id in zip_longest(replacing, drawn):
+        if consumer_id is None:
+            # Fewer members left to draw from than winners to replace.
+            db.session.delete(pick)
+            removed += 1
+            continue
+        if pick is None:
+            pick = DropPick(drop_id=drop.id, campaign_id=drop.campaign_id)
+        pick.consumer_id = consumer_id
+        pick.picked_at = now
+        pick.expires_at = now + timedelta(days=drop.use_within_days)
+        pick.reference = _new_reference(drop)
+        pick.crew_code = secrets.token_urlsafe(6) if drop.is_crew else None
+        pick._pass_secret = secrets.token_hex(32)
+        pick.fulfilment_status = FULFILMENT_STATUS["PENDING"]
+        pick.fulfilled_at = None
+        pick.redeemed_at = None
+        pick.notified = False
+
+    run.picked_count = len(selected) - removed + max(len(drawn) - len(replacing), 0)
+    run.shortfall = drop.quantity - run.picked_count
+    record = DropReshuffle(
+        drop_id=drop.id, reshuffled_at=now, reshuffled_by=reshuffled_by,
+        replaced_ids=",".join(replaced),
+        drawn_ids=",".join(drawn), eligible_count=len(pool),
+        eligible_digest=hashlib.sha256("\n".join(pool).encode()).hexdigest())
+    db.session.commit()
+    current_app.logger.info(
+        f"Drop {drop.id} reshuffled by {reshuffled_by}: replaced {len(replacing)}, drew {len(drawn)} "
+        f"of {len(pool)} eligible, now {run.picked_count} selected")
+    return record
 
 
 def run_due_picks(triggered_by: str = "scheduler", now: datetime | None = None) -> list[DropRun]:

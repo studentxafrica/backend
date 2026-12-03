@@ -472,3 +472,119 @@ def test_winner_email_matches_the_reward(client, db_session, sent_mail, kind, cr
         assert text not in html, text
     if kind != "airtime":
         assert pick.reference in html
+
+
+# Reshuffling selected winners ---------------------------------------------------------------
+
+def _drop_with_members(client, quantity, members):
+    """A drop due now with `members` verified members, picked but not approved."""
+    from app.drops.service import run_pick
+
+    campaign, drops = make_campaign([(-1, "airtime", quantity, None)])
+    students = []
+    for i in range(members):
+        student = make_student(f"member{i}@example.com", first=f"Member{i}")
+        join(client, login(client, student))
+        backdate_membership(campaign, student, 5)
+        students.append(student)
+    client.delete_cookie("access_token")
+    run_pick(drops[0].id, "test")
+    return drops[0], students
+
+
+def _selected(db_session, drop):
+    from app.models.campaign import DropPick
+    db_session.expire_all()
+    return {p.id: p.consumer_id for p in db_session.query(DropPick).filter_by(drop_id=drop.id)}
+
+
+def test_reshuffle_one_winner_keeps_the_others(client, db_session, admin_token):
+    from app.models.campaign import DropReshuffle
+
+    drop, _ = _drop_with_members(client, 3, 6)
+    before = _selected(db_session, drop)
+    target = sorted(before)[1]
+
+    response = client.post(f"/api/v1/drops/admin/drops/{drop.id}/reshuffle", json={"pickIds": [target]},
+                           headers=bearer(admin_token))
+
+    assert response.status_code == 200
+    assert response.get_json()["data"] == {"replaced": 1, "drawn": 1, "eligible": 3, "picked": 3, "shortfall": 0}
+    after = _selected(db_session, drop)
+    assert set(after) == set(before)  # same slots
+    assert {k: v for k, v in after.items() if k != target} == {k: v for k, v in before.items() if k != target}
+    assert after[target] not in before.values()
+    record = db_session.query(DropReshuffle).one()
+    assert record.replaced_ids == before[target] and record.drawn_ids == after[target]
+    assert record.reshuffled_by == "admin:ops-admin"
+
+
+def test_reshuffle_all_draws_everyone_new_and_fills_unawarded_perks(client, db_session, admin_token):
+    from app.drops.service import reshuffle_pick
+    from app.models.campaign import DropRun
+
+    drop, students = _drop_with_members(client, 3, 2)  # one perk left unawarded
+    before = _selected(db_session, drop)
+    for i in range(2, 5):  # more members verified in time for the pick
+        student = make_student(f"late{i}@example.com")
+        join(client, login(client, student))
+        backdate_membership(drop.campaign, student, 5)
+    client.delete_cookie("access_token")
+
+    reshuffle_pick(drop.id, None, "admin:test")
+
+    after = _selected(db_session, drop)
+    assert len(after) == 3
+    assert not set(after.values()) & set(before.values())
+    run = db_session.query(DropRun).filter_by(drop_id=drop.id).one()
+    assert (run.picked_count, run.shortfall) == (3, 0)
+
+
+def test_reshuffle_with_too_few_members_left_leaves_the_perk_unawarded(client, db_session, admin_token):
+    from app.drops.service import reshuffle_pick
+    from app.models.campaign import DropRun
+
+    drop, _ = _drop_with_members(client, 2, 3)
+    before = _selected(db_session, drop)
+
+    reshuffle_pick(drop.id, None, "admin:test")  # only one member wasn't selected
+
+    after = _selected(db_session, drop)
+    assert len(after) == 1 and not set(after.values()) & set(before.values())
+    run = db_session.query(DropRun).filter_by(drop_id=drop.id).one()
+    assert (run.picked_count, run.shortfall) == (1, 1)
+
+
+def test_reshuffle_is_refused_once_winners_are_approved(client, db_session, admin_token, sent_mail):
+    drop, _ = _drop_with_members(client, 2, 4)
+    before = _selected(db_session, drop)
+    approve_pick(drop.id)
+
+    response = client.post(f"/api/v1/drops/admin/drops/{drop.id}/reshuffle", json={"all": True},
+                           headers=bearer(admin_token))
+
+    assert response.status_code == 409
+    assert _selected(db_session, drop) == before
+
+
+def test_reshuffle_needs_an_admin_and_a_clear_choice(client, db_session, consumer_token, admin_token):
+    drop, _ = _drop_with_members(client, 2, 4)
+    url = f"/api/v1/drops/admin/drops/{drop.id}/reshuffle"
+
+    assert client.post(url, json={"all": True}, headers=bearer(consumer_token)).status_code in (401, 403)
+    client.delete_cookie("access_token")
+    assert client.post(url, json={}, headers=bearer(admin_token)).status_code == 400
+    assert client.post(url, json={"pickIds": []}, headers=bearer(admin_token)).status_code == 400
+    assert client.post(url, json={"pickIds": ["not-a-pick"]}, headers=bearer(admin_token)).status_code == 400
+
+
+def test_admin_overview_shows_the_last_reshuffle(client, db_session, admin_token):
+    from app.drops.service import reshuffle_pick
+
+    drop, _ = _drop_with_members(client, 2, 5)
+    reshuffle_pick(drop.id, None, "admin:test")
+
+    data = client.get(f"/api/v1/drops/admin/campaigns/{SLUG}", headers=bearer(admin_token)).get_json()["data"]
+
+    assert data["drops"][0]["reshuffles"] == 1
+    assert data["drops"][0]["lastReshuffle"]["by"] == "admin:test"

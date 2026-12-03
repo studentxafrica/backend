@@ -357,6 +357,28 @@ def admin_approve_pick(drop_id):
                              "picked": run.picked_count}}), 200
 
 
+@drops.post('/admin/drops/<drop_id>/reshuffle')
+@roles_required('admin')
+def admin_reshuffle(drop_id):
+    """Redraw the named selected winners (`pickIds`), or all of them (`all: true`)."""
+    data = request.get_json(silent=True) or {}
+    pick_ids = data.get("pickIds")
+    if data.get("all") is True:
+        pick_ids = None
+    elif not isinstance(pick_ids, list) or not pick_ids or not all(isinstance(i, str) for i in pick_ids):
+        return jsonify({"message": "Choose the winners to replace, or all of them"}), 400
+    try:
+        record = service.reshuffle_pick(drop_id, pick_ids, reshuffled_by=f"admin:{g.user.username}")
+    except DropError as err:
+        db.session.rollback()
+        return _error(err)
+    run = record.drop.run
+    replaced = record.replaced_ids.split(",") if record.replaced_ids else []
+    drawn = record.drawn_ids.split(",") if record.drawn_ids else []
+    return jsonify({"data": {"replaced": len(replaced), "drawn": len(drawn), "eligible": record.eligible_count,
+                             "picked": run.picked_count, "shortfall": run.shortfall}}), 200
+
+
 @drops.get('/admin/campaigns/<slug>/picks')
 @roles_required('admin')
 def admin_picks(slug):
@@ -366,7 +388,7 @@ def admin_picks(slug):
     except DropError as err:
         return _error(err)
     picks = (db.session.query(DropPick).join(Drop).filter(DropPick.campaign_id == campaign.id)
-             .order_by(Drop.pick_at, DropPick.picked_at).all())
+             .order_by(Drop.pick_at, DropPick.created_at, DropPick.id).all())
     members = db.session.query(CampaignMember).filter_by(campaign_id=campaign.id).count()
     return jsonify({"data": {
         "members": members,
@@ -440,6 +462,9 @@ def admin_campaign(slug):
             "venuePinSet": bool(d._venue_pin),
             "run": {"ranAt": _iso(d.run.ran_at), "eligible": d.run.eligible_count, "picked": d.run.picked_count,
                     "shortfall": d.run.shortfall, "triggeredBy": d.run.triggered_by} if d.run else None,
+            "reshuffles": len(d.reshuffles),
+            "lastReshuffle": {"at": _iso(d.reshuffles[-1].reshuffled_at), "by": d.reshuffles[-1].reshuffled_by}
+            if d.reshuffles else None,
         } for i, d in enumerate(drops_)],
     }}), 200
 
