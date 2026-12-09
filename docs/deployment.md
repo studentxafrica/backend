@@ -4,10 +4,13 @@
 
 | Repository | Production branch | Served from | How it gets there |
 | --- | --- | --- | --- |
-| `studentxafrica/backend` | `staging` | VPS `161.97.72.130` (`api.studentx.co.ke`) | by hand (see below) |
+| `studentxafrica/backend` | `master` | VPS `161.97.72.130` (`api.studentx.co.ke`) | GitHub Actions over SSH (see below) |
 | `studentxafrica/frontend` | `master` | web host `46.62.173.211` | GitHub Actions build, upload over FTP |
 | `studentxafrica/merchant-portal` | `master` | web host `46.62.173.211` | GitHub Actions build, upload over FTP |
-| `studentxafrica/admin-portal` | `staging` | web host `46.62.173.211` | GitHub Actions build, upload over FTP |
+| `studentxafrica/admin-portal` | `master` | web host `46.62.173.211` | GitHub Actions build, upload over FTP |
+
+In every repository except the merchant portal, `staging` deploys the staging
+copy instead. See [staging.md](staging.md).
 
 ```
                     ┌──────────── web host 46.62.173.211 ────────────┐
@@ -32,9 +35,10 @@ tasks (such as coupon CSV uploads) are queued but never processed.
 ### Backend deploys
 
 `.github/workflows/deploy.yml` runs the tests on every pull request to
-`staging`. On every push to `staging` it runs the tests and, if they pass,
-logs in to the backend server as `studentx` over SSH and runs
-`deploy/remote-deploy.sh` for that commit. The script:
+`master` or `staging`. On every push to `master` it runs the tests and, if
+they pass, logs in to the backend server as `studentx` over SSH and runs
+`deploy/remote-deploy.sh` for that commit. A push to `staging` does the same
+as `studentx-staging`, for the staging API. The script:
 
 1. stops if the server checkout has uncommitted changes, or commits that are
    not in the commit being deployed;
@@ -75,15 +79,8 @@ no FTP service.)
 Run the same script from your machine:
 
 ```sh
-ssh studentx@161.97.72.130 "bash -s -- $(git rev-parse origin/staging)" < deploy/remote-deploy.sh
+ssh studentx@161.97.72.130 "bash -s -- $(git rev-parse origin/master)" < deploy/remote-deploy.sh
 ```
-
-### Backend `master`
-
-`master` is not deployed. It has three commits that are not on `staging`, and
-all three only edit the old deploy workflow. No application code exists only
-on `master`. To bring it back in line, merge `staging` into `master` (or reset
-`master` to `staging`).
 
 ## Knowing what is running
 

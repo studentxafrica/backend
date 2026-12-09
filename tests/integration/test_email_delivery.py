@@ -196,3 +196,23 @@ def test_brevo_is_sent_the_email_and_out_of_credit_is_a_limit(app, monkeypatch):
 ])
 def test_reading_when_to_retry(text, expected):
     assert email_module._parse_retry_after(text) == expected
+
+
+@pytest.mark.parametrize("inbox", [None, "4242"])
+def test_mailtrap_sends_to_the_test_inbox_only_when_one_is_set(app, monkeypatch, inbox):
+    made = {}
+
+    class Client:
+        def __init__(self, **kwargs):
+            made.update(kwargs)
+
+        def send(self, mail):
+            return {"message_ids": ["m1"]}
+
+    monkeypatch.setattr(email_module, "MailtrapClient", Client)
+    monkeypatch.setitem(app.config, "MAILTRAP_API_TOKEN", "token")
+    monkeypatch.setitem(app.config, "MAILTRAP_SANDBOX_INBOX_ID", inbox)
+
+    assert email_module._send_mailtrap(app, _email()) == "m1"
+    expected = {"token": "token", "sandbox": True, "inbox_id": inbox} if inbox else {"token": "token"}
+    assert made == expected

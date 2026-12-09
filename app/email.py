@@ -169,7 +169,10 @@ def _send_mailtrap(app, email):
         category=email.category,
     )
     try:
-        response = MailtrapClient(token=token).send(mail)
+        inbox_id = app.config.get('MAILTRAP_SANDBOX_INBOX_ID')
+        client = (MailtrapClient(token=token, sandbox=True, inbox_id=inbox_id) if inbox_id
+                  else MailtrapClient(token=token))
+        response = client.send(mail)
     except APIError as e:
         message = str(e)
         if e.status == 429 or 'limit' in message.lower():

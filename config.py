@@ -53,6 +53,9 @@ class Config:
 
     # Mail connection configuration options - Mailtrap SDK
     MAILTRAP_API_TOKEN = os.environ.get("MAILTRAP_API_TOKEN")
+    # Set on staging: every email goes to this Mailtrap test inbox instead of
+    # the person it is addressed to.
+    MAILTRAP_SANDBOX_INBOX_ID = os.environ.get("MAILTRAP_SANDBOX_INBOX_ID")
 
     # Mail Sender Settings
     MAIL_DEFAULT_SENDER_EMAIL = os.environ.get("MAIL_DEFAULT_SENDER_EMAIL", "info@studentx.co.ke")
