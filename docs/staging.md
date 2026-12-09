@@ -56,23 +56,28 @@ Check: `dig +short staging.api.studentx.co.ke` prints `161.97.72.130`.
    `public_html/staging.studentx.co.ke`. Create `staging.admin.studentx.co.ke`
    with document root `public_html/staging.admin.studentx.co.ke`. The deploy
    workflows upload to exactly these folders.
-2. **SSL/TLS Status**: run AutoSSL so both get a certificate.
-   `staging.studentx.co.ke` only answers over http today.
-3. In each of the two folders, create `.htaccess`. It sends every page to the
-   app, forces https, and keeps staging out of search results:
+   A subdomain can't be created over a DNS record added by hand. Remove the
+   record first; creating the subdomain adds it back.
+2. **SSL/TLS Status**: this account leaves new subdomains out of AutoSSL.
+   Include `staging.admin.studentx.co.ke` and run AutoSSL. `staging.studentx.co.ke`
+   is already covered by the `*.studentx.co.ke` certificate.
+3. In each of the two folders, add these rules to the top of `.htaccess`,
+   keeping the PHP settings cPanel put there. They send every page to the
+   app, force https, and keep staging out of search results:
 
    ```apache
    RewriteEngine On
    RewriteCond %{HTTPS} off
    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+   RewriteRule ^drops/?$ index.html [L]
    RewriteCond %{REQUEST_FILENAME} !-f
    RewriteCond %{REQUEST_FILENAME} !-d
    RewriteRule ^ /index.html [L]
-   Header set X-Robots-Tag "noindex, nofollow"
+   Header always set X-Robots-Tag "noindex, nofollow"
    ```
 
-   Compare it with `public_html/.htaccess` (production's) and copy anything
-   else that one has. Deploys never touch `.htaccess`.
+   The `/drops` line matches the live site's `.htaccess`; the admin portal
+   doesn't need it. Deploys never touch `.htaccess`.
 4. Optional: **Directory Privacy** can put a password on both folders, so only
    the team can open staging.
 
