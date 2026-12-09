@@ -1,19 +1,22 @@
 name: Backend tests and deploy
 
-# Pull requests to staging run the tests. Pushes to staging run the tests and,
-# if they pass, deploy that commit to the production server over SSH.
+# Pull requests run the tests. A push to master deploys to production, and a
+# push to staging deploys to the staging API, once the tests pass. Both run
+# on the same server, as different users, each with its own checkout,
+# database, settings and gunicorn service (see docs/staging.md).
 #
 # Repository settings (GitHub → Settings → Secrets and variables → Actions):
-#   Secret   DEPLOY_SSH_KEY       private key allowed to log in as DEPLOY_USER
+#   Secret   DEPLOY_SSH_KEY       private key allowed to log in as both app users
 #   Secret   DEPLOY_KNOWN_HOSTS   the server's host key line (ssh-keyscan output)
 #   Variable DEPLOY_HOST          server address
-#   Variable DEPLOY_USER          app user on the server
 on:
   push:
     branches:
+      - master
       - staging
   pull_request:
     branches:
+      - master
       - staging
   workflow_dispatch:
 
@@ -41,14 +44,21 @@ jobs:
         run: python -m pytest -q
 
   deploy:
-    name: Deploy to production
+    name: Deploy to ${{ github.ref_name == 'master' && 'production' || 'staging' }}
     needs: test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/staging'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/staging')
     runs-on: ubuntu-latest
-    environment: production
+    environment: ${{ github.ref_name == 'master' && 'production' || 'staging' }}
     concurrency:
-      group: deploy-production
+      group: deploy-${{ github.ref_name }}
       cancel-in-progress: false
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      BRANCH: ${{ github.ref_name }}
+      DEPLOY_USER: ${{ github.ref_name == 'master' && 'studentx' || 'studentx-staging' }}
+      SERVICE: ${{ github.ref_name == 'master' && 'studentx-backend' || 'studentx-backend-staging' }}
+      HEALTH_URL: ${{ github.ref_name == 'master' && 'http://127.0.0.1:6060/healthz' || 'http://127.0.0.1:6061/healthz' }}
+      PUBLIC_URL: ${{ github.ref_name == 'master' && 'https://api.studentx.co.ke' || 'https://staging.api.studentx.co.ke' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -64,17 +74,16 @@ jobs:
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
 
       - name: Deploy this commit
-        env:
-          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
         run: |
           ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=20 -o ServerAliveInterval=15 \
-            "$DEPLOY_USER@$DEPLOY_HOST" "bash -s -- $GITHUB_SHA" < deploy/remote-deploy.sh
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "BRANCH=$BRANCH SERVICE=$SERVICE HEALTH_URL=$HEALTH_URL bash -s -- $GITHUB_SHA" \
+            < deploy/remote-deploy.sh
 
       - name: Check the public endpoint
         run: |
-          body=$(curl -fsS --max-time 10 https://api.studentx.co.ke/healthz)
+          body=$(curl -fsS --max-time 10 "$PUBLIC_URL/healthz")
           echo "$body"
           echo "$body" | grep -q "\"$GITHUB_SHA\""
 

@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Deploys a staging commit on the backend server. Run as the app user:
+# Deploys a commit on the backend server. Run as the app user:
 #
 #   ssh studentx@<host> 'bash -s -- <commit>' < deploy/remote-deploy.sh
+#
+# Production is the default. Staging runs as its own user and service:
+#
+#   ssh studentx-staging@<host> \
+#     'BRANCH=staging SERVICE=studentx-backend-staging HEALTH_URL=http://127.0.0.1:6061/healthz bash -s -- <commit>' \
+#     < deploy/remote-deploy.sh
 #
 # Fast-forwards the checkout, installs changed requirements, checks the new
 # code can start, applies any new database migrations, reloads gunicorn
 # gracefully, and waits until every worker reports the new commit. Anything that fails before the reload leaves
-# production untouched; a failed reload is rolled back to the previous commit.
+# the running service untouched; a failed reload is rolled back to the previous commit.
 #
 # The script arrives on stdin, so every command that could read stdin is given
 # /dev/null instead.
@@ -16,7 +22,9 @@ TARGET="${1:?usage: remote-deploy.sh <commit>}"
 APP_DIR="${APP_DIR:-$HOME/backend}"
 SERVICE="${SERVICE:-studentx-backend}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:6060/healthz}"
-BRANCH="${BRANCH:-staging}"
+BRANCH="${BRANCH:-master}"
+# Each app user on the server gets its own logs.
+LOG_PREFIX="${TMPDIR:-/tmp}/studentx-deploy-$(id -un)"
 
 cd "$APP_DIR"
 log() { echo "[deploy] $*"; }
@@ -38,7 +46,7 @@ if [ "$PREVIOUS" = "$TARGET" ]; then
   log "Already at $TARGET; reloading anyway."
 elif ! git merge-base --is-ancestor "$PREVIOUS" "$TARGET"; then
   git log --oneline "$TARGET..$PREVIOUS" | head -20
-  fail "Production has commits that are not in $TARGET (listed above). Push them to $BRANCH first."
+  fail "The server has commits that are not in $TARGET (listed above). Push them to $BRANCH first."
 fi
 
 install_requirements() {
@@ -98,9 +106,9 @@ rollback() {
   install_requirements "$TARGET" "$PREVIOUS"
   reload_gunicorn
   if wait_for_revision "$PREVIOUS" or-none; then
-    log "Rolled back; production is healthy on $PREVIOUS"
+    log "Rolled back; $SERVICE is healthy on $PREVIOUS"
   else
-    echo "::error::Rollback could not confirm production is healthy (last /healthz: $LAST_REPORTED). Check: systemctl status $SERVICE"
+    echo "::error::Rollback could not confirm $SERVICE is healthy (last /healthz: $LAST_REPORTED). Check: systemctl status $SERVICE"
   fi
 }
 
@@ -111,22 +119,22 @@ install_requirements "$PREVIOUS" "$TARGET"
 
 # 3. Check the new code starts (settings, imports) before touching the
 #    running service.
-if ! FLASK_ENV=production .venv/bin/python -c 'import wsgi' </dev/null >/tmp/studentx-deploy-check.log 2>&1; then
-  tail -20 /tmp/studentx-deploy-check.log
+if ! FLASK_ENV=production .venv/bin/python -c 'import wsgi' </dev/null >"$LOG_PREFIX-check.log" 2>&1; then
+  tail -20 "$LOG_PREFIX-check.log"
   git reset --quiet --hard "$PREVIOUS"
   record_revision "$PREVIOUS"
   install_requirements "$TARGET" "$PREVIOUS"
-  fail "The new code failed to start (output above). Production was not changed."
+  fail "The new code failed to start (output above). $SERVICE was not changed."
 fi
 
 # 3b. Apply new database migrations before the new code takes traffic.
 #     Migrations must only add (tables, columns with defaults) so the code
 #     still running until the reload keeps working. If one fails, the code is
-#     put back and production keeps running the previous commit.
+#     put back and the service keeps running the previous commit.
 if ! git diff --quiet "$PREVIOUS" "$TARGET" -- migrations/versions; then
   log "New database migrations; applying"
-  if ! FLASK_ENV=production .venv/bin/alembic upgrade head </dev/null >/tmp/studentx-deploy-migrate.log 2>&1; then
-    tail -20 /tmp/studentx-deploy-migrate.log
+  if ! FLASK_ENV=production .venv/bin/alembic upgrade head </dev/null >"$LOG_PREFIX-migrate.log" 2>&1; then
+    tail -20 "$LOG_PREFIX-migrate.log"
     git reset --quiet --hard "$PREVIOUS"
     record_revision "$PREVIOUS"
     install_requirements "$TARGET" "$PREVIOUS"
@@ -138,9 +146,9 @@ fi
 # 4. Reload and confirm.
 reload_gunicorn
 if wait_for_revision "$TARGET"; then
-  log "Production is running $TARGET"
+  log "$SERVICE is running $TARGET"
 else
   reported="$LAST_REPORTED"
   rollback
-  fail "Production reported '$reported' instead of $TARGET after the reload, so it was rolled back."
+  fail "$SERVICE reported '$reported' instead of $TARGET after the reload, so it was rolled back."
 fi
