@@ -63,3 +63,15 @@ def test_works_without_git_on_path(monkeypatch):
     monkeypatch.setenv("PATH", "/nonexistent")
 
     assert read_revision() == head
+
+
+def test_reads_the_release_from_the_version_file(tmp_path, monkeypatch):
+    import app as app_module
+
+    package = tmp_path / "app"
+    package.mkdir()
+    monkeypatch.setattr(app_module, "__file__", str(package / "__init__.py"))
+    assert app_module.read_version() is None
+
+    write(tmp_path / "VERSION", "v1.4.2\n")
+    assert app_module.read_version() == "v1.4.2"

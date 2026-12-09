@@ -27,7 +27,9 @@ and its emails all land in a Mailtrap test inbox.
    staging database.
 3. Check it on `staging.studentx.co.ke`.
 4. Merge `staging` into `master` (a pull request from `staging` to `master`).
-   Production deploys.
+   Production deploys, and the release is published on GitHub. Label pull
+   requests `feature` or `breaking` when they are opened; that sets the
+   release number (see Releases in deployment.md).
 
 A fix made straight on `master` must also be merged into `staging`, or the
 next release from `staging` will undo it.

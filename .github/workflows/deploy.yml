@@ -1,7 +1,10 @@
 name: Backend tests and deploy
 
 # Pull requests run the tests. A push to master deploys to production, and a
-# push to staging deploys to the staging API, once the tests pass. Both run
+# push to staging deploys to the staging API, once the tests pass. Each
+# production deploy is a release (v1.4.2), published on GitHub once
+# production reports it. See .github/scripts/next-version.sh for how the
+# number is chosen. Both run
 # on the same server, as different users, each with its own checkout,
 # database, settings and gunicorn service (see docs/staging.md).
 #
@@ -52,6 +55,8 @@ jobs:
     concurrency:
       group: deploy-${{ github.ref_name }}
       cancel-in-progress: false
+    permissions:
+      contents: write
     env:
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
       BRANCH: ${{ github.ref_name }}
@@ -62,6 +67,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # The whole history and its tags, to work out the next version.
+          fetch-depth: 0
+
+      - name: Name the release
+        if: github.ref_name == 'master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(bash .github/scripts/next-version.sh "$GITHUB_SHA")
+          echo "Release $version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Configure SSH
         env:
@@ -78,7 +95,7 @@ jobs:
           ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=20 -o ServerAliveInterval=15 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "BRANCH=$BRANCH SERVICE=$SERVICE HEALTH_URL=$HEALTH_URL bash -s -- $GITHUB_SHA" \
+            "BRANCH=$BRANCH SERVICE=$SERVICE HEALTH_URL=$HEALTH_URL VERSION=$VERSION bash -s -- $GITHUB_SHA" \
             < deploy/remote-deploy.sh
 
       - name: Check the public endpoint
@@ -86,6 +103,18 @@ jobs:
           body=$(curl -fsS --max-time 10 "$PUBLIC_URL/healthz")
           echo "$body"
           echo "$body" | grep -q "\"$GITHUB_SHA\""
+          if [ -n "$VERSION" ]; then echo "$body" | grep -q "\"$VERSION\""; fi
+
+      - name: Publish the release
+        if: github.ref_name == 'master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "$VERSION is already published"
+          else
+            gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+          fi
 
       - name: Remove the key
         if: always()
