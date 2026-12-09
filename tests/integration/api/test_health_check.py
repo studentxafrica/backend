@@ -24,3 +24,9 @@ def test_health_check_reads_revision_from_git_checkout():
         pytest.skip("not running inside a git checkout")
 
     assert read_revision() == head
+
+
+def test_health_check_reports_the_release(app, client, monkeypatch):
+    monkeypatch.setitem(app.config, "VERSION", "v1.4.2")
+
+    assert client.get("/healthz").get_json()["version"] == "v1.4.2"

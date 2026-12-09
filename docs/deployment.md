@@ -82,6 +82,32 @@ Run the same script from your machine:
 ssh studentx@161.97.72.130 "bash -s -- $(git rev-parse origin/master)" < deploy/remote-deploy.sh
 ```
 
+## Releases
+
+Every production deploy is a release, numbered `vMAJOR.MINOR.PATCH`. The
+backend, the student site and the admin portal each count their own. After
+the deploy succeeds, the workflow publishes the release on GitHub (Releases),
+listing the pull requests it contains.
+
+The number is worked out from the labels on those pull requests, so nobody
+types it:
+
+| Label on any pull request in the release | Example |
+| --- | --- |
+| none | `v1.4.2` → `v1.4.3` |
+| `feature`: something new for students, merchants or admins | `v1.4.2` → `v1.5.0` |
+| `breaking`: something that stops working as before, such as an API change the sites must follow | `v1.4.2` → `v2.0.0` |
+
+Label pull requests when they are opened. The release notes group them under
+the same labels (`.github/release.yml`). The first release is `v1.0.0`.
+Re-running a deploy for a commit that was already released keeps its number.
+
+`/healthz` reports the release (`"version": "v1.4.2"`) as well as the commit.
+On staging and on a local checkout `version` is `null`.
+
+To go back to an earlier release, deploy its commit by hand (see Deploying by
+hand above); the release keeps its number.
+
 ## Knowing what is running
 
 `GET /healthz` returns the commit the running process was started from:

@@ -3,6 +3,8 @@
 #
 #   ssh studentx@<host> 'bash -s -- <commit>' < deploy/remote-deploy.sh
 #
+# VERSION, if given, is the release name the app reports on /healthz.
+#
 # Production is the default. Staging runs as its own user and service:
 #
 #   ssh studentx-staging@<host> \
@@ -22,6 +24,7 @@ TARGET="${1:?usage: remote-deploy.sh <commit>}"
 APP_DIR="${APP_DIR:-$HOME/backend}"
 SERVICE="${SERVICE:-studentx-backend}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:6060/healthz}"
+VERSION="${VERSION:-}"
 BRANCH="${BRANCH:-master}"
 # Each app user on the server gets its own logs.
 LOG_PREFIX="${TMPDIR:-/tmp}/studentx-deploy-$(id -un)"
@@ -37,6 +40,7 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 fi
 
 PREVIOUS="$(git rev-parse HEAD)"
+PREVIOUS_VERSION="$(cat VERSION 2>/dev/null || true)"
 log "Running $PREVIOUS, deploying $TARGET"
 
 git fetch --quiet origin "$BRANCH" </dev/null
@@ -99,10 +103,16 @@ wait_for_revision() {
 # does not depend on git being on the service's PATH.
 record_revision() { echo "$1" > REVISION; }
 
+# The release name the app reports. None (no file) outside production.
+record_version() {
+  if [ -n "$1" ]; then echo "$1" > VERSION; else rm -f VERSION; fi
+}
+
 rollback() {
   log "Rolling back to $PREVIOUS"
   git reset --quiet --hard "$PREVIOUS"
   record_revision "$PREVIOUS"
+  record_version "$PREVIOUS_VERSION"
   install_requirements "$TARGET" "$PREVIOUS"
   reload_gunicorn
   if wait_for_revision "$PREVIOUS" or-none; then
@@ -115,6 +125,7 @@ rollback() {
 # 2. Update the code.
 git merge --quiet --ff-only "$TARGET"
 record_revision "$TARGET"
+record_version "$VERSION"
 install_requirements "$PREVIOUS" "$TARGET"
 
 # 3. Check the new code starts (settings, imports) before touching the
@@ -123,6 +134,7 @@ if ! FLASK_ENV=production .venv/bin/python -c 'import wsgi' </dev/null >"$LOG_PR
   tail -20 "$LOG_PREFIX-check.log"
   git reset --quiet --hard "$PREVIOUS"
   record_revision "$PREVIOUS"
+  record_version "$PREVIOUS_VERSION"
   install_requirements "$TARGET" "$PREVIOUS"
   fail "The new code failed to start (output above). $SERVICE was not changed."
 fi
@@ -137,6 +149,7 @@ if ! git diff --quiet "$PREVIOUS" "$TARGET" -- migrations/versions; then
     tail -20 "$LOG_PREFIX-migrate.log"
     git reset --quiet --hard "$PREVIOUS"
     record_revision "$PREVIOUS"
+    record_version "$PREVIOUS_VERSION"
     install_requirements "$TARGET" "$PREVIOUS"
     fail "A database migration failed (output above). The code was not changed; check .venv/bin/alembic current before deploying again."
   fi

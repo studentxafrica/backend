@@ -67,6 +67,16 @@ def read_revision() -> str:
     return _git_head(root) or "unknown"
 
 
+def read_version() -> str | None:
+    """
+    The release the running code belongs to, such as "v1.4.2", from a
+    VERSION file next to run.py. Production deploys write it; staging and
+    local checkouts have none.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return _read_text(os.path.join(root, "VERSION")) or None
+
+
 def _read_text(path: str) -> str:
     try:
         with open(path) as text_file:
@@ -124,11 +134,12 @@ def create_app(config_name='default'):
     """
     app = Flask(__name__)
     app.config["REVISION"] = read_revision()
+    app.config["VERSION"] = read_version()
 
     @app.get("/healthz")
     def health_check():
-        """Report that the application is running, and which revision."""
-        return {"status": "ok", "revision": app.config["REVISION"]}, 200
+        """Report that the application is running, and which release and commit."""
+        return {"status": "ok", "version": app.config["VERSION"], "revision": app.config["REVISION"]}, 200
 
     from config import config
     app.config.from_object(config[config_name])
