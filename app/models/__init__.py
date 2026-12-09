@@ -27,3 +27,4 @@ from app.models.campaign import \
     DropPick as DropPick, \
     CrewMember as CrewMember
 from app.models.email_delivery import EmailDelivery as EmailDelivery
+from app.models.job_listing import JobListing as JobListing
