@@ -1,0 +1,120 @@
+"""Adding, changing, pausing and removing the sources job adverts are collected from."""
+from __future__ import annotations
+
+import re
+
+from sqlalchemy.exc import IntegrityError
+
+from app import db
+from app.jobs.service import JobError, _text, _url
+from app.models.job_source import SOURCE_KINDS, SOURCE_STATUS, JobSource
+
+# A source that has failed this many runs in a row is shown as failing.
+FAILING_AFTER = 3
+
+_BOARD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+
+
+def _address(kind: str, value) -> str:
+    if kind == "careers_page":
+        address = _url("Careers page address")(value)
+        if not address:
+            raise JobError("Careers page address is required")
+        return address
+    value = _text("Address", 1024, required=True)(value)
+    if kind == "reliefweb":
+        if not re.fullmatch(r"[A-Za-z]{3}", value):
+            raise JobError("For ReliefWeb, give a three-letter country code, such as ken")
+        return value.lower()
+    if not _BOARD.match(value):
+        raise JobError(f"Give the board's name as it appears in its address on {SOURCE_KINDS[kind].split()[0]}, "
+                       "such as oneacrefund")
+    return value
+
+
+def _options(value) -> dict:
+    value = value or {}
+    if not isinstance(value, dict):
+        raise JobError("Options must be an object")
+    unknown = set(value) - {"link_pattern"}
+    if unknown:
+        raise JobError(f"Unknown option: {', '.join(sorted(unknown))}")
+    pattern = _text("Link pattern", 200)(value.get("link_pattern"))
+    return {"link_pattern": pattern} if pattern else {}
+
+
+def _save(source: JobSource) -> JobSource:
+    try:
+        source.save()
+    except IntegrityError:
+        db.session.rollback()
+        raise JobError("Another source already has that name", 409)
+    return source
+
+
+def add_source(data: dict, added_by: str | None = None) -> JobSource:
+    kind = data.get("kind")
+    if kind not in SOURCE_KINDS:
+        raise JobError(f"kind must be one of {', '.join(SOURCE_KINDS)}")
+    values = {
+        "name": _text("Name", 64, required=True)(data.get("name")),
+        "kind": kind,
+        "address": _address(kind, data.get("address")),
+        "employer": _text("Employer", 128)(data.get("employer")),
+        "options": _options(data.get("options")),
+        "status": SOURCE_STATUS["ACTIVE"],
+        "added_by": added_by,
+    }
+    if db.session.query(JobSource).filter_by(name=values["name"]).first():
+        raise JobError("Another source already has that name", 409)
+    return _save(JobSource(**values))
+
+
+def get_source(source_id: str) -> JobSource:
+    source = db.session.get(JobSource, source_id)
+    if not source:
+        raise JobError("Source not found", 404)
+    return source
+
+
+def edit_source(source_id: str, data: dict) -> JobSource:
+    """Change a source's name, address, employer, options or status (active or paused). Its kind stays."""
+    source = get_source(source_id)
+    if "name" in data:
+        name = _text("Name", 64, required=True)(data["name"])
+        if db.session.query(JobSource).filter(JobSource.name == name, JobSource.id != source.id).first():
+            raise JobError("Another source already has that name", 409)
+        source.name = name
+    if "address" in data:
+        source.address = _address(source.kind, data["address"])
+    if "employer" in data:
+        source.employer = _text("Employer", 128)(data["employer"])
+    if "options" in data:
+        source.options = _options(data["options"])
+    if "status" in data:
+        if data["status"] not in SOURCE_STATUS.values():
+            raise JobError("status must be active or paused")
+        source.status = data["status"]
+    return _save(source)
+
+
+def remove_source(source_id: str) -> None:
+    """Remove a source. Listings it found stay, and still say where they came from."""
+    from app.models.job_source import CollectedAdvert
+    source = get_source(source_id)
+    # The database does this too; doing it here keeps every database alike.
+    db.session.query(CollectedAdvert).filter_by(source_id=source.id).update(
+        {"source_id": None}, synchronize_session=False)
+    db.session.delete(source)
+    db.session.commit()
+
+
+def health(source: JobSource) -> str:
+    """paused, not_run, failing (several runs in a row), last_failed, or working."""
+    if source.status == SOURCE_STATUS["PAUSED"]:
+        return "paused"
+    if source.last_run_at is None:
+        return "not_run"
+    if source.failures >= FAILING_AFTER:
+        return "failing"
+    return "last_failed" if source.failures else "working"

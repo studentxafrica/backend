@@ -1,0 +1,218 @@
+"""
+Collecting job adverts from the sources administrators have set up.
+
+    from app.jobs.collect import collect
+    collect()          # every active source; what `flask jobs collect` runs daily
+
+For each source, its adverts are read (app/jobs/collect/readers.py) and
+compared with what was collected before. New adverts that pass a keyword
+check join the review queue as listings waiting for review; changed ones fill
+in what their listing still lacks. Each source is read on its own, so one
+that fails doesn't stop the others, and its failures are recorded for
+administrators to see.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from dataclasses import dataclass
+
+from sqlalchemy.exc import IntegrityError
+
+from app import db
+from app.jobs import service
+from app.jobs.collect.fetch import Blocked, Fetcher, SourceError
+from app.jobs.collect.readers import READERS, Advert
+from app.jobs.service import DuplicateListing, JobError, advert_key, today, utcnow
+from app.models.job_listing import JOB_STATUS, JobListing
+from app.models.job_source import ADVERT_OUTCOMES, SOURCE_STATUS, CollectedAdvert, JobSource
+
+log = logging.getLogger(__name__)
+
+# Titles that are clearly not for students or recent graduates.
+UNSUITABLE_TITLE = re.compile(
+    r"\b(senior|sr\.?|manager|director|head of|lead|principal|chief|vice president|vp|"
+    r"executive|partner|specialist ii+|[5-9]\+? years|1\d\+? years)\b", re.I)
+KENYA = re.compile(
+    r"\b(kenya|kenyan|nairobi|mombasa|kisumu|nakuru|eldoret|thika|machakos|kakamega|nyeri|meru|"
+    r"garissa|kitale|malindi|naivasha|kericho|kiambu|kilifi|lodwar|kakuma|dadaab|turkana|marsabit|isiolo)\b", re.I)
+ANYWHERE = re.compile(r"\b(africa|anywhere|worldwide|global|emea)\b", re.I)
+
+
+def unsuitable(advert: Advert, source: JobSource) -> str | None:
+    """Why an advert is clearly unsuitable, or None if it should be reviewed."""
+    if not advert.title or not advert.url:
+        return "No title or address"
+    if UNSUITABLE_TITLE.search(advert.title):
+        return "Senior role"
+    if advert.deadline and advert.deadline < today():
+        return "Deadline has passed"
+    # Careers pages are Kenyan employers' own; boards and ReliefWeb can be anywhere.
+    if source.kind != "careers_page":
+        place = advert.location or ""
+        in_kenya = bool(KENYA.search(place))
+        # "Remote" on its own, or remote within Africa or anywhere, can be done from Kenya.
+        only_remote = not re.sub(r"\bremote\b|[^a-z]", "", place.lower())
+        remote_here = advert.remote and (only_remote or ANYWHERE.search(place) or in_kenya)
+        if not (in_kenya or remote_here):
+            return "Not in Kenya"
+    return None
+
+
+def guess_type(title: str) -> str | None:
+    if re.search(r"\bintern(ship)?s?\b", title, re.I):
+        return "internship"
+    if re.search(r"\battach(ment|ee)s?\b", title, re.I):
+        return "attachment"
+    if re.search(r"\b(graduate|trainee|young professional)s?\b", title, re.I):
+        return "graduate_programme"
+    return None
+
+
+def _fingerprint(advert: Advert) -> str:
+    details = [advert.title, advert.employer, advert.apply_url, advert.location, advert.remote,
+               advert.deadline.isoformat() if advert.deadline else None, advert.description]
+    return hashlib.sha256(json.dumps(details, ensure_ascii=False).encode()).hexdigest()
+
+
+def _clip(text: str | None, limit: int) -> str | None:
+    text = (text or "").strip()
+    return (text[:limit - 1] + "…" if len(text) > limit else text) or None
+
+
+def _listing_details(advert: Advert, source: JobSource) -> dict:
+    return {
+        "employer": _clip(advert.employer or source.employer or source.name, 128),
+        "title": _clip(advert.title, 200),
+        "type": guess_type(advert.title),
+        "location": _clip(advert.location, 128),
+        "remote": advert.remote,
+        "deadline": advert.deadline.isoformat() if advert.deadline else None,
+        "applyUrl": advert.apply_url or advert.url,
+        "sourceUrl": advert.url,
+        "source": source.name,
+    }
+
+
+def _list(advert: Advert, source: JobSource) -> tuple[str, str | None, str | None]:
+    """Add the advert to the review queue. Returns its outcome, listing and why it was dropped."""
+    try:
+        listing = service.add_listing(_listing_details(advert, source), added_by=None)
+    except DuplicateListing as duplicate:
+        return ADVERT_OUTCOMES["ALREADY_LISTED"], duplicate.existing_id, None
+    except JobError as problem:
+        return ADVERT_OUTCOMES["DROPPED"], None, _clip(str(problem), 200)
+    return ADVERT_OUTCOMES["LISTED"], listing.id, None
+
+
+def _fill_in(listing: JobListing, advert: Advert) -> None:
+    """A changed advert fills in what its listing, still waiting for review, lacks."""
+    if listing.status != JOB_STATUS["PENDING"]:
+        return
+    if advert.deadline and listing.deadline != advert.deadline and advert.deadline >= today():
+        listing.deadline = advert.deadline
+    if not listing.location and advert.location:
+        listing.location = _clip(advert.location, 128)
+    if advert.remote and not listing.remote:
+        listing.remote = True
+
+
+def _handle(advert: Advert, source: JobSource) -> bool:
+    """Record one advert. Returns True if it was new or changed and passed on."""
+    try:
+        key = advert_key(advert.url)
+    except JobError:
+        return False
+    fingerprint = _fingerprint(advert)
+    record = db.session.query(CollectedAdvert).filter_by(advert_key=key).one_or_none()
+    now = utcnow()
+
+    if record and record.fingerprint == fingerprint:
+        record.last_seen_at = now
+        return False
+
+    if record and record.listing_id:
+        # Already in the review queue or decided on: fill in what's missing, nothing more.
+        listing = db.session.get(JobListing, record.listing_id)
+        if listing:
+            _fill_in(listing, advert)
+        outcome, listing_id, reason = record.outcome, record.listing_id, None
+        passed_on = True
+    else:
+        # New, or seen before and dropped: check it (again) and list it if it passes.
+        reason = unsuitable(advert, source)
+        if reason:
+            outcome, listing_id = ADVERT_OUTCOMES["DROPPED"], None
+        else:
+            outcome, listing_id, reason = _list(advert, source)
+        passed_on = outcome == ADVERT_OUTCOMES["LISTED"]
+
+    # Written after any listing is made, as adding a listing commits or rolls back.
+    if record is None:
+        record = CollectedAdvert(advert_key=key, source_id=source.id, url=advert.url[:1024],
+                                 title="", fingerprint="", outcome=outcome, last_seen_at=now)
+    else:
+        record = db.session.get(CollectedAdvert, record.id)
+        record.changed_at = now
+    record.title = _clip(advert.title, 200) or "(no title)"
+    record.fingerprint, record.last_seen_at, record.description = fingerprint, now, advert.description
+    record.outcome, record.listing_id, record.drop_reason = outcome, listing_id, reason
+    return passed_on
+
+
+@dataclass
+class Result:
+    source: str
+    found: int = 0
+    passed_on: int = 0
+    error: str | None = None
+
+
+def collect_source(source: JobSource, fetch: Fetcher) -> Result:
+    """Read one source and record what it had. Never raises."""
+    result = Result(source=source.name)
+    source.last_run_at = utcnow()
+    try:
+        adverts = READERS[source.kind](source, fetch)
+    except Exception as error:  # noqa: BLE001 - one source must not stop the others
+        db.session.rollback()
+        source = db.session.get(JobSource, source.id)
+        message = str(error) if isinstance(error, (SourceError, Blocked)) else f"Unexpected problem: {type(error).__name__}"
+        if not isinstance(error, SourceError):
+            log.exception("Collecting from %s failed", source.name)
+        source.last_run_at, source.failures, source.last_error = utcnow(), source.failures + 1, message[:500]
+        db.session.commit()
+        result.error = message
+        return result
+
+    seen = set()
+    for advert in adverts:
+        if advert.url in seen:
+            continue
+        seen.add(advert.url)
+        try:
+            passed_on = _handle(advert, source)
+            db.session.commit()
+            result.passed_on += passed_on
+        except IntegrityError:
+            # Collected at the same moment by another run; it will be compared next time.
+            db.session.rollback()
+    result.found = len(seen)
+    source = db.session.get(JobSource, source.id)
+    source.last_success_at, source.failures, source.last_error = utcnow(), 0, None
+    source.last_found, source.last_new = result.found, result.passed_on
+    db.session.commit()
+    return result
+
+
+def collect(names: list[str] | None = None, fetch: Fetcher | None = None) -> list[Result]:
+    """Read every active source (or those named, even if paused)."""
+    fetch = fetch or Fetcher()
+    query = db.session.query(JobSource).order_by(JobSource.name)
+    if names:
+        query = query.filter(JobSource.name.in_(names))
+    else:
+        query = query.filter(JobSource.status == SOURCE_STATUS["ACTIVE"])
+    return [collect_source(source, fetch) for source in query.all()]
