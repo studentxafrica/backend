@@ -248,6 +248,9 @@ def create_app(config_name='default'):
     from app.drops.cli import drops_cli
     app.cli.add_command(drops_cli)
 
+    from app.jobs.cli import jobs_cli
+    app.cli.add_command(jobs_cli)
+
     from app.api.integrations import integrations as integrations_blueprint
     app.register_blueprint(integrations_blueprint, url_prefix='/api/v1/integrations')
 

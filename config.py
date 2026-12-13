@@ -57,6 +57,10 @@ class Config:
     # the person it is addressed to.
     MAILTRAP_SANDBOX_INBOX_ID = os.environ.get("MAILTRAP_SANDBOX_INBOX_ID")
 
+    # The app name ReliefWeb approved for its jobs API. Without it, ReliefWeb
+    # sources can't be read (see app/jobs/collect/readers.py).
+    RELIEFWEB_APPNAME = os.environ.get("RELIEFWEB_APPNAME")
+
     # Mail Sender Settings
     MAIL_DEFAULT_SENDER_EMAIL = os.environ.get("MAIL_DEFAULT_SENDER_EMAIL", "info@studentx.co.ke")
     MAIL_DEFAULT_SENDER_NAME = os.environ.get("MAIL_DEFAULT_SENDER_NAME", "StudentX")
@@ -159,6 +163,8 @@ class ProductionConfig(Config):
     Inherits from Config and can override specific settings for production.
     """
     DEBUG = False
+    # Also used by staging; staging is told apart by MAILTRAP_SANDBOX_INBOX_ID.
+    IS_PRODUCTION_CONFIG = True
     # Production runs behind one nginx proxy.
     TRUSTED_PROXIES = int(os.environ.get("TRUSTED_PROXIES", "1"))
     SQLALCHEMY_DATABASE_URI = os.environ.get('DEV_DATABASE_URL') or \

@@ -245,6 +245,19 @@ sudo certbot --nginx -d staging.api.studentx.co.ke
 curl -s https://staging.api.studentx.co.ke/healthz
 ```
 
+**Job adverts (optional).** To try collecting job adverts on staging, add the
+sample employers and set up the daily timer as in "Collecting job adverts" in
+deployment.md, with the `studentx-staging` user and paths:
+
+```sh
+FLASK_ENV=production .venv/bin/flask --app wsgi jobs add-sample-sources
+FLASK_ENV=production .venv/bin/flask --app wsgi jobs collect
+```
+
+The sample command only runs where email goes to the Mailtrap test inbox
+(`MAILTRAP_SANDBOX_INBOX_ID` is set), so it can't be run on production by
+mistake.
+
 ### 4. GitHub
 
 Nothing needs adding. The backend workflow uses the existing

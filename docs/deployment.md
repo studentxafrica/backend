@@ -204,6 +204,110 @@ they start with the development settings instead:
 FLASK_ENV=production .venv/bin/flask --app wsgi drops seed-studentxmas
 ```
 
+## Collecting job adverts
+
+Every morning `flask jobs collect` reads the job sources and adds new adverts
+to the Jobs review queue in the admin portal, as listings waiting for review.
+Nothing reaches students until an administrator approves it.
+
+**Sources** are managed in the admin portal (Jobs, then Sources): add, pause,
+resume, remove, or run one now to try it. Each source is one of:
+
+| Kind | Address to give |
+| --- | --- |
+| Greenhouse, Lever or Workable job board | the board's name in its address, e.g. `oneacrefund` from `boards.greenhouse.io/oneacrefund` |
+| ReliefWeb | a three-letter country code, e.g. `ken` |
+| Careers page | the page's full address |
+
+A careers page gives its structured job data if it has any. Otherwise it gives
+links whose text names a student role (internship, attachment, graduate,
+trainee and so on). If an employer's adverts are named plainly, set the
+source's link pattern to a part of the address all its adverts share, such as
+`/vacancies/`. Pages that are built in the browser, or that only link out to
+a separate recruitment site, find nothing; add the recruitment site instead.
+
+**What is passed on.** Only new or changed adverts. A keyword check first
+drops senior roles, roles outside Kenya (for job boards and ReliefWeb) and
+adverts whose deadline has passed. A changed advert whose listing is still
+waiting for review fills in its deadline and location. One that has been
+decided on is left alone.
+
+**Being polite.** Each site's robots rules are followed, and requests to the
+same site are at least 5 seconds apart (longer if its rules ask). Requests
+identify themselves as `StudentXJobs/1.0 (+https://studentx.co.ke/jobs)`.
+The ReliefWeb API is the exception: its robots file closes it to all
+crawlers, and it is used instead under the app name ReliefWeb approves.
+
+**ReliefWeb app name.** ReliefWeb's API only answers approved app names.
+Request one with the short form linked from https://apidoc.reliefweb.int/#appname
+(a mix of the organisation's name, the purpose and some random characters);
+ReliefWeb replies by email. Then add it to `~/backend/.env` on the server as
+`RELIEFWEB_APPNAME=...` and restart the service. Until then, ReliefWeb
+sources fail with a message saying so. ReliefWeb's terms limit reusing
+content, so check them as part of the employer list (STX-81).
+
+**Failures.** A source that can't be read doesn't stop the others. Its last
+error shows in the admin portal, and after 3 failed runs in a row it is
+marked as failing, with a count on the Jobs screen.
+
+**The daily timer.** As the sudo user, create
+`/etc/systemd/system/studentx-jobs-collect.service`:
+
+```ini
+[Unit]
+Description=StudentX: collect job adverts
+After=network-online.target mariadb.service
+
+[Service]
+Type=oneshot
+User=studentx
+Group=studentx
+WorkingDirectory=/home/studentx/backend
+Environment=FLASK_ENV=production
+ExecStart=/home/studentx/backend/.venv/bin/flask --app wsgi jobs collect
+TimeoutStartSec=1h
+```
+
+and `/etc/systemd/system/studentx-jobs-collect.timer`:
+
+```ini
+[Unit]
+Description=StudentX: collect job adverts every morning
+
+[Timer]
+# 06:30 in Nairobi
+OnCalendar=*-*-* 03:30:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now studentx-jobs-collect.timer
+systemctl list-timers studentx-jobs-collect.timer   # when it runs next
+sudo systemctl start studentx-jobs-collect.service   # run it now
+journalctl -u studentx-jobs-collect.service -n 50    # what the last run printed
+```
+
+For staging, make the same two files named `studentx-jobs-collect-staging`,
+with the `studentx-staging` user and paths.
+
+**By hand**, as the app user from `~/backend`:
+
+```sh
+FLASK_ENV=production .venv/bin/flask --app wsgi jobs collect             # every active source
+FLASK_ENV=production .venv/bin/flask --app wsgi jobs collect --source KRA
+FLASK_ENV=production .venv/bin/flask --app wsgi jobs sources             # how each source's last run went
+```
+
+`flask jobs add-sample-sources` adds a sample of employers for trying
+collection out (`app/jobs/samples.py`). It runs on development and staging
+only. Production's sources come from the reviewed employer list (STX-81),
+whose terms have been checked.
+
 ## Transactional email (Mailtrap, then Brevo)
 
 Account and verification emails go out through Mailtrap. If Mailtrap
