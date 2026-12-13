@@ -316,7 +316,7 @@ def test_listings_waiting_for_review_come_first_and_oldest_first(client, add, pu
     data = client.get(ADMIN, headers=as_admin).json["data"]
 
     assert [x["title"][-1] for x in data["listings"]] == ["2", "3", "1"]
-    assert data["counts"] == {"pending": 2, "live": 1, "rejected": 0, "closed": 0}
+    assert data["counts"] == {"pending": 2, "live": 1, "rejected": 0, "closed": 0, "reported": 0}
 
 
 def test_the_review_screen_filters_searches_and_pages(client, add, publish, as_admin):

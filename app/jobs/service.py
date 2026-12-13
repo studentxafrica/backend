@@ -292,6 +292,10 @@ def close(listing_id: str, closed_by: str) -> JobListing:
         raise JobError("Only a live listing can be closed", 409)
     listing.status = JOB_STATUS["CLOSED"]
     listing.closed_at, listing.closed_by = utcnow(), closed_by
+    # Closing deals with whatever students reported about it.
+    from app.models.job_activity import JobListingReport
+    db.session.query(JobListingReport).filter_by(listing_id=listing.id, resolved_at=None).update(
+        {"resolved_at": listing.closed_at, "resolved_by": closed_by}, synchronize_session=False)
     listing.save()
     return listing
 

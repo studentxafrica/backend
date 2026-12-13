@@ -7,9 +7,10 @@ and never who reviewed them or where they were collected from.
 from flask import g, jsonify, request
 from sqlalchemy import case, func, or_
 
-from app import db
-from app.jobs import service
+from app import db, limiter
+from app.jobs import activity, service
 from app.jobs.service import DuplicateListing, JobError
+from app.models.job_activity import REPORT_REASONS, JobListingReport
 from app.models.job_listing import JOB_STATUS, JOB_TYPES, JobListing
 from app.utils import roles_required
 
@@ -70,6 +71,21 @@ def _for_admin(listing: JobListing) -> dict:
         "closedAt": _iso(listing.closed_at),
         "closedBy": listing.closed_by,
     }
+
+
+def _for_admin_all(listings: list[JobListing]) -> list[dict]:
+    """Admin view of listings, with their totals and open reports, in one query each."""
+    ids = [listing.id for listing in listings]
+    totals = activity.totals_for(ids)
+    reports = activity.open_report_counts(ids)
+    return [{**_for_admin(listing),
+             "views": totals.get(listing.id, (0, 0))[0],
+             "applyClicks": totals.get(listing.id, (0, 0))[1],
+             "openReports": reports.get(listing.id, 0)} for listing in listings]
+
+
+def _admin_view(listing: JobListing) -> dict:
+    return _for_admin_all([listing])[0]
 
 
 def _paged(query):
@@ -135,6 +151,33 @@ def get_job(job_id):
     return jsonify({"data": _public(listing)}), 200
 
 
+@jobs.post('/<job_id>/views')
+@limiter.limit("60 per minute")
+def count_view(job_id):
+    """Counts a view of an open job. Nothing about the visitor is kept."""
+    activity.record(job_id, "views")
+    return "", 204
+
+
+@jobs.post('/<job_id>/apply-clicks')
+@limiter.limit("60 per minute")
+def count_apply_click(job_id):
+    """Counts a click on "Apply on company site". Nothing about the visitor is kept."""
+    activity.record(job_id, "apply_clicks")
+    return "", 204
+
+
+@jobs.post('/<job_id>/reports')
+@limiter.limit("3 per minute;20 per hour")
+def report_job(job_id):
+    """
+    Anyone can report an open job: `reason` (one of REPORT_REASONS) and
+    `details`, which "other" and "wrong_details" need. Who reported isn't kept.
+    """
+    activity.report(job_id, _body())
+    return jsonify({"message": "Thanks. The StudentX team will look at it."}), 201
+
+
 # Admin ------------------------------------------------------------------
 
 def _body() -> dict:
@@ -153,7 +196,8 @@ def _reviewer() -> str:
 def admin_list():
     """
     Every listing: those waiting for review first, oldest first, then the rest
-    by latest change. Filters: status, and search in the title and employer.
+    by latest change. Filters: status, reported=true (has reports nobody has
+    dealt with), and search in the title and employer.
     """
     query = db.session.query(JobListing)
     search = request.args.get('search', '').strip()
@@ -165,6 +209,13 @@ def admin_list():
     counts.update(query.with_entities(JobListing.status, func.count(JobListing.id))
                   .group_by(JobListing.status).all())
 
+    open_reports = (db.session.query(JobListingReport.listing_id)
+                    .filter(JobListingReport.resolved_at.is_(None)).distinct())
+    reported = JobListing.id.in_(open_reports)
+    counts["reported"] = query.filter(reported).count()
+    if request.args.get('reported') == 'true':
+        query = query.filter(reported)
+
     status = request.args.get('status')
     if status:
         if status not in JOB_STATUS.values():
@@ -175,7 +226,7 @@ def admin_list():
     query = query.order_by(case((waiting, 0), else_=1), case((waiting, JobListing.created_at)),
                            JobListing.updated_at.desc(), JobListing.id)
     rows, pagination = _paged(query)
-    return jsonify({"data": {"listings": [_for_admin(row) for row in rows], "counts": counts,
+    return jsonify({"data": {"listings": _for_admin_all(rows), "counts": counts,
                              "pagination": pagination}}), 200
 
 
@@ -185,28 +236,28 @@ def admin_get(listing_id):
     listing = db.session.get(JobListing, listing_id)
     if not listing:
         raise JobError("Listing not found", 404)
-    return jsonify({"data": _for_admin(listing)}), 200
+    return jsonify({"data": _admin_view(listing)}), 200
 
 
 @jobs.post('/admin/listings')
 @roles_required('admin')
 def admin_add():
     listing = service.add_listing(_body(), added_by=_reviewer())
-    return jsonify({"message": "Listing added for review", "data": _for_admin(listing)}), 201
+    return jsonify({"message": "Listing added for review", "data": _admin_view(listing)}), 201
 
 
 @jobs.put('/admin/listings/<listing_id>')
 @roles_required('admin')
 def admin_edit(listing_id):
     listing = service.edit_listing(listing_id, _body())
-    return jsonify({"message": "Listing updated", "data": _for_admin(listing)}), 200
+    return jsonify({"message": "Listing updated", "data": _admin_view(listing)}), 200
 
 
 @jobs.post('/admin/listings/<listing_id>/approve')
 @roles_required('admin')
 def admin_approve(listing_id):
     listing = service.approve(listing_id, approved_by=_reviewer())
-    return jsonify({"message": "Listing is live", "data": _for_admin(listing)}), 200
+    return jsonify({"message": "Listing is live", "data": _admin_view(listing)}), 200
 
 
 @jobs.post('/admin/listings/<listing_id>/reject')
@@ -214,18 +265,50 @@ def admin_approve(listing_id):
 def admin_reject(listing_id):
     """Takes a `reason`."""
     listing = service.reject(listing_id, _body().get("reason"), rejected_by=_reviewer())
-    return jsonify({"message": "Listing rejected", "data": _for_admin(listing)}), 200
+    return jsonify({"message": "Listing rejected", "data": _admin_view(listing)}), 200
 
 
 @jobs.post('/admin/listings/<listing_id>/close')
 @roles_required('admin')
 def admin_close(listing_id):
     listing = service.close(listing_id, closed_by=_reviewer())
-    return jsonify({"message": "Listing closed", "data": _for_admin(listing)}), 200
+    return jsonify({"message": "Listing closed", "data": _admin_view(listing)}), 200
 
 
 @jobs.post('/admin/listings/<listing_id>/reopen')
 @roles_required('admin')
 def admin_reopen(listing_id):
     listing = service.reopen(listing_id)
-    return jsonify({"message": "Listing sent back for review", "data": _for_admin(listing)}), 200
+    return jsonify({"message": "Listing sent back for review", "data": _admin_view(listing)}), 200
+
+
+@jobs.get('/admin/listings/<listing_id>/reports')
+@roles_required('admin')
+def admin_reports(listing_id):
+    if not db.session.get(JobListing, listing_id):
+        raise JobError("Listing not found", 404)
+    return jsonify({"data": [{
+        "id": entry.id,
+        "reason": entry.reason,
+        "reasonLabel": REPORT_REASONS[entry.reason],
+        "details": entry.details,
+        "reportedAt": _utc_iso(entry.created_at),
+        "resolvedAt": _iso(entry.resolved_at),
+        "resolvedBy": entry.resolved_by,
+    } for entry in activity.reports_for(listing_id)]}), 200
+
+
+@jobs.post('/admin/listings/<listing_id>/reports/resolve')
+@roles_required('admin')
+def admin_resolve_reports(listing_id):
+    """Marks the listing's open reports as dealt with, for when it is fine as it is."""
+    resolved = activity.resolve_reports(listing_id, resolved_by=_reviewer())
+    return jsonify({"message": "Reports marked as dealt with", "data": {"resolved": resolved}}), 200
+
+
+@jobs.get('/admin/activity')
+@roles_required('admin')
+def admin_activity():
+    """Views, Apply clicks and live listings for each of the last `weeks` weeks (default 12, at most 52)."""
+    weeks = min(max(request.args.get('weeks', 12, type=int) or 12, 1), 52)
+    return jsonify({"data": {"weeks": activity.weekly(weeks)}}), 200
