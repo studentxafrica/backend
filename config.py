@@ -61,6 +61,15 @@ class Config:
     # sources can't be read (see app/jobs/collect/readers.py).
     RELIEFWEB_APPNAME = os.environ.get("RELIEFWEB_APPNAME")
 
+    # The AI service that checks collected adverts and drafts their summaries
+    # (app/jobs/collect/check.py). Without a key, adverts that pass the keyword
+    # check go straight to review, as before.
+    ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
+    JOBS_AI_MODEL = os.environ.get("JOBS_AI_MODEL", "claude-haiku-5-5")
+    JOBS_AI_EFFORT = os.environ.get("JOBS_AI_EFFORT", "low")
+    # US dollars a calendar month (UTC). Adverts wait for next month once it is reached.
+    JOBS_AI_MONTHLY_LIMIT_USD = float(os.environ.get("JOBS_AI_MONTHLY_LIMIT_USD", "5"))
+
     # Mail Sender Settings
     MAIL_DEFAULT_SENDER_EMAIL = os.environ.get("MAIL_DEFAULT_SENDER_EMAIL", "info@studentx.co.ke")
     MAIL_DEFAULT_SENDER_NAME = os.environ.get("MAIL_DEFAULT_SENDER_NAME", "StudentX")
@@ -198,6 +207,8 @@ class TestingConfig(Config):
     BREVO_API_KEY = None
     BREVO_LIST_ID = None
     BREVO_WEBHOOK_TOKEN = None
+    # ...nor the AI service unless a test sets a key and a stand-in client.
+    ANTHROPIC_API_KEY = None
     TESTING = True
     # Fixed values so tests never depend on the developer's environment.
     SECRET_KEY = "test-secret-key-not-used-outside-the-test-suite"

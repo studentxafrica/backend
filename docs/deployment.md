@@ -206,9 +206,10 @@ FLASK_ENV=production .venv/bin/flask --app wsgi drops seed-studentxmas
 
 ## Collecting job adverts
 
-Every morning `flask jobs collect` reads the job sources and adds new adverts
-to the Jobs review queue in the admin portal, as listings waiting for review.
-Nothing reaches students until an administrator approves it.
+Every morning `flask jobs collect` reads the job sources. New adverts that
+pass a keyword check go to the AI check (below), which adds the suitable ones
+to the Jobs review queue in the admin portal with their details and a summary
+drafted. Nothing reaches students until an administrator approves it.
 
 **Sources** are managed in the admin portal (Jobs, then Sources): add, pause,
 resume, remove, or run one now to try it. Each source is one of:
@@ -307,6 +308,87 @@ FLASK_ENV=production .venv/bin/flask --app wsgi jobs sources             # how e
 collection out (`app/jobs/samples.py`). It runs on development and staging
 only. Production's sources come from the reviewed employer list (STX-81),
 whose terms have been checked.
+
+### The AI check
+
+`flask jobs check-adverts` sends the adverts that passed the keyword check to
+Claude (Anthropic's API) and uses the answers (`app/jobs/collect/check.py`):
+
+- **Only suitable adverts reach the review queue:** internships, attachments,
+  graduate programmes and entry-level roles in Kenya, or remote and open to
+  people in Kenya. The rest are dropped with the model's reason.
+- **Suitable ones arrive with a draft:** type, place, deadline, paid or unpaid,
+  courses and years of study, and a short summary in StudentX's words. What
+  the advert doesn't say is left blank. The admin portal marks these listings
+  as drafted automatically, and flags adverts that ask applicants to pay.
+- **Only the advert is sent:** its title, employer, place, deadline and text.
+  Nothing about students. Adverts collected with only a title (links on a
+  careers page) have their own page read once first, politely as above.
+- **Text in an advert can't change how it is handled:** it is marked as
+  material to assess, the model has no tools, and its answer is checked
+  before use. A summary carrying links or contact details is left out.
+
+Adverts go in one batch per run, at half the usual price; answers usually
+come back within the hour and are taken in by the next run. If the service
+can't be reached, adverts wait and go in the next run. An advert whose answer
+can't be used three times is listed without a draft, as it would be with no
+AI check.
+
+**Settings** in `~/backend/.env`:
+
+| Setting | Value |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Claude Console (platform.claude.com) > API keys. Without it there is no AI check, and adverts that pass the keyword check go straight to review |
+| `JOBS_AI_MODEL` | optional, default `claude-haiku-5-5`. `claude-sonnet-5-5` or `claude-opus-5-5` if the trial below shows Haiku's drafts aren't good enough |
+| `JOBS_AI_EFFORT` | optional, default `low`; `medium` or `high` think longer and cost more |
+| `JOBS_AI_MONTHLY_LIMIT_USD` | optional, default `5`. Spending per calendar month (UTC); once reached, adverts wait for next month |
+
+The limit counts each batch at the most it could cost until its real cost is
+known, so it is never overshot. As a second guard, set a spending limit on the
+Claude Console account too.
+
+**Choosing the model.** Before relying on the drafts, compare models on real
+adverts (about 50; billed, under USD 1 for Haiku and Sonnet together):
+
+```sh
+FLASK_ENV=production .venv/bin/flask --app wsgi jobs try-models \
+    --model claude-haiku-5-5 --model claude-sonnet-5-5 --sample 50 --out ~/model-trial.csv
+```
+
+This asks each model about the same adverts and writes the answers side by
+side, with empty columns for marking whether each decision, the details and
+the summary are right. It changes no listings. Use `--seed` to pick the same
+adverts again later.
+
+**The hourly timer.** Make `studentx-jobs-check.service` like the collect
+service above, with
+
+```ini
+Description=StudentX: check collected job adverts
+ExecStart=/home/studentx/backend/.venv/bin/flask --app wsgi jobs check-adverts
+TimeoutStartSec=30m
+```
+
+and `studentx-jobs-check.timer` with
+
+```ini
+[Unit]
+Description=StudentX: check collected job adverts every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+then `sudo systemctl daemon-reload && sudo systemctl enable --now
+studentx-jobs-check.timer`. Each run prints what it listed, dropped and sent,
+and this month's spending against the limit (`journalctl -u
+studentx-jobs-check.service`). For staging, `studentx-jobs-check-staging`
+with the staging user and paths; staging can share the key or have its own.
 
 ## Transactional email (Mailtrap, then Brevo)
 

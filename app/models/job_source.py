@@ -8,7 +8,7 @@ app/jobs/collect/.
 """
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app import db
@@ -25,9 +25,10 @@ SOURCE_STATUS = {"ACTIVE": "active", "PAUSED": "paused"}
 
 # What happened to a collected advert.
 ADVERT_OUTCOMES = {
+    "WAITING": "waiting",          # passed the keyword check; waiting for the AI check
     "LISTED": "listed",            # added to the review queue
     "ALREADY_LISTED": "already_listed",  # someone had added the same advert by hand
-    "DROPPED": "dropped",          # the keyword check found it clearly unsuitable
+    "DROPPED": "dropped",          # the keyword or AI check found it unsuitable
 }
 
 
@@ -78,5 +79,31 @@ class CollectedAdvert(BaseModel, db.Model):
     drop_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
     listing_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("job_listings.id", ondelete="SET NULL"), nullable=True)
+    # While waiting for the AI check: the listing details collected so far, the
+    # batch the advert was sent in, failed checks so far, and when its own page
+    # was read for the text (for adverts collected without one).
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    check_batch_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    check_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    page_read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class JobAiRun(BaseModel, db.Model):
+    """
+    A request to the AI service: a batch of adverts sent for checking, or a
+    trial of models. Kept to hold monthly spending under the limit.
+    """
+    __tablename__ = "job_ai_runs"
+
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # "batch" or "trial"
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    batch_id: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
+    adverts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # The most it could cost, counted against the limit until the real cost is known.
+    estimated_cost_usd: Mapped[float] = mapped_column(Numeric(10, 6), nullable=False, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    cost_usd: Mapped[float | None] = mapped_column(Numeric(10, 6), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

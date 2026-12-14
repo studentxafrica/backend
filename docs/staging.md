@@ -258,6 +258,10 @@ The sample command only runs where email goes to the Mailtrap test inbox
 (`MAILTRAP_SANDBOX_INBOX_ID` is set), so it can't be run on production by
 mistake.
 
+To try the AI check too, add `ANTHROPIC_API_KEY` to staging's `.env` and set
+up its hourly timer ("The AI check" in deployment.md). Without the key,
+adverts that pass the keyword check go straight to review, as before.
+
 ### 4. GitHub
 
 Nothing needs adding. The backend workflow uses the existing
