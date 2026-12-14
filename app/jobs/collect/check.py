@@ -44,7 +44,7 @@ from decimal import Decimal
 from typing import Literal
 
 from flask import current_app
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import func
 
 from app import db
@@ -85,7 +85,7 @@ class AdvertReading(BaseModel):
     location: str | None = Field(description="Town or city and country as the advert gives them, or null.")
     remote: bool = Field(description="True only if the advert says the role can be done remotely.")
     deadline: date | None = Field(description=(
-        "Last day to apply, only if the advert gives the day, month and year. Otherwise null."))
+        "Last day to apply as YYYY-MM-DD, only if the advert gives the day, month and year. Otherwise null."))
     paid: bool | None = Field(description=(
         "True if the advert says there is pay, a stipend or an allowance; false if it says unpaid; otherwise null."))
     courses: list[str] = Field(description="Courses or fields of study the advert asks for. Empty if it names none.")
@@ -95,6 +95,28 @@ class AdvertReading(BaseModel):
         "True if the advert asks applicants to pay anything, e.g. an application, training, registration, "
         "medical or processing fee, or to buy something to apply or be hired."))
     summary: str | None = Field(description="The summary for students, or null if not suitable.")
+
+    @field_validator("deadline", mode="before")
+    @classmethod
+    def _readable_deadline(cls, value):
+        """
+        A deadline that isn't a date counts as not given, rather than spoiling
+        the rest of the answer. Not every service can be held to the date
+        format, and adverts say things like "rolling basis" where a date goes.
+        """
+        if value is None or isinstance(value, date):
+            return value
+        text = str(value).strip()
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            pass
+        for layout in ("%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y"):
+            try:
+                return datetime.strptime(re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", text), layout).date()
+            except ValueError:
+                continue
+        return None
 
 
 SYSTEM_PROMPT = """\
@@ -218,7 +240,9 @@ def read_answer(answer: Answer) -> AdvertReading:
     try:
         return AdvertReading.model_validate_json(answer.text)
     except ValidationError as error:
-        raise Unusable(f"The answer wasn't in the required shape ({error.error_count()} problems)")
+        problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'answer'}: {e['msg']} (got {str(e.get('input'))[:40]!r})"
+                             for e in error.errors()[:3])
+        raise Unusable(f"The answer wasn't in the required shape: {problems}")
 
 
 def _clean_summary(summary: str | None) -> str | None:
