@@ -625,3 +625,26 @@ def test_a_batch_waits_while_its_service_has_no_key(app, service, with_openai, b
     summary = check.run(providers=service.providers, fetch=fetch)
     assert summary.listed == 0 and summary.sent == 0
     assert adverts()["Software Engineering Intern"].check_batch_id == "batch_1"
+
+
+
+@pytest.mark.parametrize("written, read", [("2027-01-15", "2027-01-15"), ("2027-01-15T23:59:00Z", "2027-01-15"),
+                                           ("15 January 2027", "2027-01-15"), ("January 15th, 2027", "2027-01-15"),
+                                           ("Rolling basis", None), ("Open until filled", None)])
+def test_a_deadline_that_isnt_a_date_counts_as_not_given(app, service, with_openai, board, fetch, monkeypatch,
+                                                         written, read):
+    monkeypatch.setitem(app.config, "JOBS_AI_MODELS", "gpt-6-luna")
+    board(gh_job(1))
+    service.answers["Software Engineering Intern"] = reading(deadline=written)
+    collect(fetch=fetch)
+    check.run(providers=service.providers, fetch=fetch)
+    service.finish()
+    assert check.run(providers=service.providers, fetch=fetch).listed == 1
+    job = listings()["Software Engineering Intern"]
+    assert (job.deadline.isoformat() if job.deadline else None) == read
+    assert job.summary
+
+
+def test_an_unusable_answer_says_what_was_wrong_with_it():
+    with pytest.raises(check.Unusable, match=r"job_type: Input should be .*\(got 'senior_role'\)"):
+        check.read_answer(check.Answer("1", "answer", text=json.dumps(reading(job_type="senior_role"))))
