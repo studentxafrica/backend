@@ -156,6 +156,25 @@ def test_a_careers_page_without_structured_data_gives_its_student_role_links(web
     assert result.found == 3
 
 
+def test_links_that_only_name_a_kind_of_opening_are_sections_not_adverts(web, run, source):
+    source(name="Brewer", kind="careers_page", address=PAGE)
+    web.pages[PAGE] = (200, """
+        <a href="/careers/early-careers">Early careers</a>
+        <a href="/careers/early-careers/internships">Internships</a>
+        <a href="/careers/early-careers/graduate-programmes">Graduate programmes</a>
+        <a href="/careers/early-careers/apprenticeships/apprenticeship-programmes">Apprenticeship programmes</a>
+        <a href="/careers/students">Our internship &amp; attachment opportunities</a>
+        <a href="/careers/brewer-early-careers">Brewer early career opportunities</a>
+        <a href="/careers/finance-graduate-programme">Finance graduate programme</a>
+        <a href="/careers/gmt-2027">Graduate Trainee Programme 2027</a>
+        <a href="/careers/gmt">Graduate Trainee Programme</a>
+        <a href="/careers/internship">Internship</a>""")
+    run()
+    assert sorted(listings()) == ["https://bank.example/careers/finance-graduate-programme",
+                                  "https://bank.example/careers/gmt", "https://bank.example/careers/gmt-2027",
+                                  "https://bank.example/careers/internship"]
+
+
 def test_a_link_pattern_picks_out_adverts_a_careers_page_names_plainly(web, run, source):
     source(name="Bank", kind="careers_page", address=PAGE, options={"link_pattern": "/vacancy/"})
     web.pages[PAGE] = (200, '<a href="/vacancy/88">Customer Service Assistant</a><a href="/about-us/history">Our history</a>')

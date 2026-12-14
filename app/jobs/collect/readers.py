@@ -24,6 +24,32 @@ STUDENT_ROLE = re.compile(
 NOT_AN_ADVERT = re.compile(
     r"\b(faqs?|frequently asked|stories|story|blog|news|life at|meet (our|the)|how to|tips|guide|"
     r"testimonials?|alumni|privacy|cookies?|policy)\b", re.I)
+# Words that, beside a role, still only name a kind of opening, as in
+# "Graduate programmes" or "Our internship opportunities".
+_HEADING_WORDS = re.compile(
+    r"\b(our|all|the|and|for|view|see|explore|current|open|programmes?|programs?|schemes?|opportunit(y|ies)|"
+    r"jobs?|roles?|vacanc(y|ies)|openings?|positions?|careers?|early|students?)\b|[^\w\s]", re.I)
+
+
+# Plural or general wording, which names a kind of opening rather than one:
+# "Internships", "Graduate programmes", "Early careers", "… opportunities".
+_GENERAL = re.compile(
+    r"\b(internships|interns|attachments|attachees|graduates|trainees|apprenticeships|apprentices|fellowships|"
+    r"programmes|programs|schemes|opportunities|jobs|roles|vacancies|openings|positions|careers|early career)\b",
+    re.I)
+
+
+def _only_a_heading(text: str, employer_words: set[str] = frozenset()) -> bool:
+    """
+    True for link text that names a kind of opening in general and nothing
+    more, such as "Internships", "Graduate programmes" or "Acme early career
+    opportunities": a section of the careers site, not an advert.
+    "Finance graduate programme" names something in particular, and
+    "Graduate Trainee Programme" or "Internship" may be the opening itself,
+    so those are kept.
+    """
+    left = _HEADING_WORDS.sub(" ", STUDENT_ROLE.sub(" ", text)).split()
+    return bool(_GENERAL.search(text)) and all(word.lower() in employer_words for word in left)
 
 
 def _link_text(text: str) -> str:
@@ -229,7 +255,9 @@ def careers_page(source, fetch: Fetcher) -> list[Advert]:
     """
     Adverts on an employer's careers page: its structured job data if it has
     any, otherwise links that name student roles (or match the source's
-    link_pattern option).
+    link_pattern option). Links that only name a kind of opening, such as
+    "Internships", lead to a section of the site rather than an advert and
+    are left out unless they match link_pattern.
     """
     page_url = source.address.strip()
     response = fetch.get(page_url)
@@ -258,6 +286,7 @@ def careers_page(source, fetch: Fetcher) -> list[Advert]:
         return adverts
 
     pattern = (source.options or {}).get("link_pattern")
+    employer_words = {w.lower() for w in re.findall(r"\w+", f"{source.name or ''} {source.employer or ''}")}
     seen = set()
     for href, text in page.links:
         text = _link_text(text)
@@ -267,6 +296,8 @@ def careers_page(source, fetch: Fetcher) -> list[Advert]:
         if not (8 <= len(text) <= 200):
             continue
         if not (STUDENT_ROLE.search(text) or (pattern and pattern in url)) or NOT_AN_ADVERT.search(text):
+            continue
+        if _only_a_heading(text, employer_words) and not (pattern and pattern in url):
             continue
         seen.add(url)
         adverts.append(Advert(title=text, url=url))

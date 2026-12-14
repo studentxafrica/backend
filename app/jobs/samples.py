@@ -28,6 +28,6 @@ SAMPLE_SOURCES = [
     {"name": "KRA", "kind": "careers_page", "address": "https://www.kra.go.ke/careers",
      "employer": "Kenya Revenue Authority"},
     {"name": "NCBA", "kind": "careers_page", "address": "https://ncbagroup.com/careers/", "employer": "NCBA Group"},
-    {"name": "Diageo (EABL)", "kind": "careers_page", "address": "https://www.diageo.com/en/careers",
-     "employer": "East African Breweries (Diageo)"},
+    # Not Diageo (EABL): its careers pages describe programmes, mostly in
+    # Europe; its openings are on a Workday board, which has no reader yet.
 ]
