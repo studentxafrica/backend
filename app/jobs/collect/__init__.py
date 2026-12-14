@@ -6,10 +6,12 @@ Collecting job adverts from the sources administrators have set up.
 
 For each source, its adverts are read (app/jobs/collect/readers.py) and
 compared with what was collected before. New adverts that pass a keyword
-check join the review queue as listings waiting for review; changed ones fill
-in what their listing still lacks. Each source is read on its own, so one
-that fails doesn't stop the others, and its failures are recorded for
-administrators to see.
+check wait for the AI check (app/jobs/collect/check.py), which drops the
+unsuitable ones and lists the rest for review with a drafted summary; without
+the AI service set up, they are listed for review straight away. Changed
+adverts fill in what their listing still lacks. Each source is read on its
+own, so one that fails doesn't stop the others, and its failures are recorded
+for administrators to see.
 """
 from __future__ import annotations
 
@@ -96,10 +98,15 @@ def _listing_details(advert: Advert, source: JobSource) -> dict:
     }
 
 
-def _list(advert: Advert, source: JobSource) -> tuple[str, str | None, str | None]:
-    """Add the advert to the review queue. Returns its outcome, listing and why it was dropped."""
+def ai_check_enabled() -> bool:
+    from app.jobs.collect.ai import usable_models
+    return bool(usable_models())
+
+
+def list_advert(details: dict) -> tuple[str, str | None, str | None]:
+    """Add an advert to the review queue. Returns its outcome, listing and why it was dropped."""
     try:
-        listing = service.add_listing(_listing_details(advert, source), added_by=None)
+        listing = service.add_listing(details, added_by=None)
     except DuplicateListing as duplicate:
         return ADVERT_OUTCOMES["ALREADY_LISTED"], duplicate.existing_id, None
     except JobError as problem:
@@ -133,6 +140,7 @@ def _handle(advert: Advert, source: JobSource) -> bool:
         record.last_seen_at = now
         return False
 
+    details = None
     if record and record.listing_id:
         # Already in the review queue or decided on: fill in what's missing, nothing more.
         listing = db.session.get(JobListing, record.listing_id)
@@ -142,12 +150,14 @@ def _handle(advert: Advert, source: JobSource) -> bool:
         passed_on = True
     else:
         # New, or seen before and dropped: check it (again) and list it if it passes.
-        reason = unsuitable(advert, source)
+        reason, listing_id = unsuitable(advert, source), None
         if reason:
-            outcome, listing_id = ADVERT_OUTCOMES["DROPPED"], None
+            outcome = ADVERT_OUTCOMES["DROPPED"]
+        elif ai_check_enabled():
+            outcome, details = ADVERT_OUTCOMES["WAITING"], _listing_details(advert, source)
         else:
-            outcome, listing_id, reason = _list(advert, source)
-        passed_on = outcome == ADVERT_OUTCOMES["LISTED"]
+            outcome, listing_id, reason = list_advert(_listing_details(advert, source))
+        passed_on = outcome in (ADVERT_OUTCOMES["LISTED"], ADVERT_OUTCOMES["WAITING"])
 
     # Written after any listing is made, as adding a listing commits or rolls back.
     if record is None:
@@ -159,6 +169,10 @@ def _handle(advert: Advert, source: JobSource) -> bool:
     record.title = _clip(advert.title, 200) or "(no title)"
     record.fingerprint, record.last_seen_at, record.description = fingerprint, now, advert.description
     record.outcome, record.listing_id, record.drop_reason = outcome, listing_id, reason
+    record.details = details
+    if outcome == ADVERT_OUTCOMES["WAITING"]:
+        # Checked afresh, as the text has changed.
+        record.check_attempts, record.page_read_at, record.check_batch_id = 0, None, None
     return passed_on
 
 

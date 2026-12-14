@@ -70,6 +70,8 @@ def _for_admin(listing: JobListing) -> dict:
         "rejectionReason": listing.rejection_reason,
         "closedAt": _iso(listing.closed_at),
         "closedBy": listing.closed_by,
+        "asksForPayment": listing.asks_for_payment,
+        "draftedAutomatically": listing.drafted_by is not None,
     }
 
 

@@ -448,3 +448,18 @@ def test_paging_says_how_many_there_are(client, four_jobs):
 @pytest.mark.parametrize("params", [{"type": "x"}, {"deadline_to": "soon"}, {"deadline_from": "x"}, {"sort": "x"}])
 def test_filters_that_do_not_make_sense_are_refused(client, db_session, params):
     assert client.get(JOBS, query_string=params).status_code == 400
+
+
+def test_admins_see_drafted_listings_and_payment_flags_students_dont(client, add, publish, as_admin):
+    from app import db
+    from app.models import JobListing
+    listing = publish(1)
+    row = db.session.get(JobListing, listing["id"])
+    row.asks_for_payment, row.drafted_by = True, "claude-haiku-5-5"
+    db.session.commit()
+
+    admin = client.get(f"{ADMIN}/{listing['id']}", headers=as_admin).json["data"]
+    assert (admin["asksForPayment"], admin["draftedAutomatically"]) == (True, True)
+    assert add(2)["asksForPayment"] is False and add(3)["draftedAutomatically"] is False
+    student = client.get(f"{JOBS}/{listing['id']}").json["data"]
+    assert "asksForPayment" not in student and "draftedAutomatically" not in student

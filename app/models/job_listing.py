@@ -38,6 +38,11 @@ class JobListing(BaseModel, db.Model):
     courses: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     years: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     apply_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # The advert asks applicants to pay something, a common sign of a scam.
+    asks_for_payment: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # The AI model that drafted the details and summary, for reviewers to check them against
+    # the advert. None for listings added by a person.
+    drafted_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # Where the listing came from: "manual", or the name of a collection source.
     source: Mapped[str] = mapped_column(String(64), nullable=False)

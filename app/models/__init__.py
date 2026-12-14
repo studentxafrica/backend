@@ -31,4 +31,5 @@ from app.models.job_listing import JobListing as JobListing
 from app.models.job_activity import JobListingDailyCount as JobListingDailyCount
 from app.models.job_activity import JobListingReport as JobListingReport
 from app.models.job_source import CollectedAdvert as CollectedAdvert
+from app.models.job_source import JobAiRun as JobAiRun
 from app.models.job_source import JobSource as JobSource

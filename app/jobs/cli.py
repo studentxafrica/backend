@@ -2,15 +2,20 @@
 `flask jobs ...` commands.
 
     flask jobs collect [--source NAME]...   read the active sources (or those named) now
+    flask jobs check-adverts                take in AI check answers and send what's waiting
+    flask jobs try-models --model M...      compare AI models on a sample of real adverts
     flask jobs sources                      list the sources and how their last runs went
     flask jobs add-sample-sources           add a sample of sources (development and staging only)
 """
+import csv
+from decimal import Decimal
+
 import click
 from flask import current_app
 from flask.cli import AppGroup
 
 from app import db
-from app.jobs.collect import collect
+from app.jobs.collect import ai, check, collect
 from app.jobs.collect.fetch import Fetcher
 from app.jobs.samples import SAMPLE_SOURCES
 from app.jobs.service import JobError
@@ -75,3 +80,66 @@ def add_sample_sources_command():
             source.save()
         added += 1
     click.echo(f"Added {added} sample sources.")
+
+
+@jobs_cli.command("check-adverts")
+def check_adverts_command():
+    """Check collected adverts with the AI service. Run hourly by a timer; see docs/deployment.md."""
+    summary = check.run()
+    click.echo(f"{summary.listed} listed for review, {summary.dropped} dropped, {summary.sent} sent for checking, "
+               f"{summary.waiting} waiting.")
+    for service, (spent, limit) in summary.spending.items():
+        click.echo(f"Spent this month with {service}: ${spent:.4f} of ${limit:.2f}.")
+    for problem in summary.problems:
+        click.echo(problem)
+
+
+TRIAL_COLUMNS = ["advert", "title", "model", "suitable", "reason", "job_type", "location", "remote", "deadline",
+                 "paid", "courses", "years", "asks_for_payment", "summary", "problem", "cost_usd",
+                 "right_decision", "details_right", "summary_good", "notes"]
+
+
+@jobs_cli.command("try-models")
+@click.option("--model", "models", multiple=True, required=True,
+              help="A model to try, e.g. claude-haiku-5-5 or gpt-6-luna. Repeatable.")
+@click.option("--sample", "size", type=int, default=50, show_default=True, help="How many collected adverts.")
+@click.option("--effort", default="low", show_default=True, type=click.Choice(["low", "medium", "high"]))
+@click.option("--seed", type=int, default=None, help="Pick the same adverts as an earlier trial.")
+@click.option("--out", "out_path", type=click.Path(dir_okay=False, writable=True), required=True,
+              help="CSV file for the answers, with empty columns for marking them.")
+def try_models_command(models, size, effort, seed, out_path):
+    """
+    Ask each model about the same real adverts, at full price and one at a time,
+    and write the answers side by side for marking. Changes no listings, and
+    no adverts beyond reading the pages of those collected with only a title;
+    the cost counts against this month's limit.
+    """
+    for model in models:
+        if model not in ai.MODELS:
+            raise click.ClickException(f"No prices for {model}; known models: {', '.join(ai.MODELS)}")
+        key = ai.PROVIDERS[ai.provider_of(model)].key_setting
+        if not current_app.config.get(key):
+            raise click.ClickException(f"{model} needs {key} to be set.")
+    records = check.sample_for_trial(size, seed)
+    if not records:
+        raise click.ClickException("No collected adverts yet. Run `flask jobs collect` first.")
+    check.read_pages(records, Fetcher())
+    providers, total = check.make_providers(), Decimal(0)
+    with open(out_path, "w", newline="", encoding="utf-8") as out:
+        writer = csv.DictWriter(out, TRIAL_COLUMNS)
+        writer.writeheader()
+        for record in records:
+            for model in models:
+                service = ai.provider_of(model)
+                if check.spent_this_month(service) >= check.limit(service):
+                    raise click.ClickException(f"This month's limit for {service} is reached; stopped. "
+                                               f"Answers so far are in {out_path}.")
+                reading, problem, spent = check.try_model(providers, record, model, effort)
+                total += spent
+                row = {"advert": record.url, "title": record.title, "model": model, "problem": problem,
+                       "cost_usd": f"{spent:.6f}"}
+                if reading:
+                    row.update(reading.model_dump(mode="json"))
+                    row["courses"], row["years"] = "; ".join(reading.courses), " ".join(map(str, reading.years))
+                writer.writerow(row)
+    click.echo(f"Tried {len(models)} model(s) on {len(records)} adverts for ${total:.4f}. Answers in {out_path}.")
