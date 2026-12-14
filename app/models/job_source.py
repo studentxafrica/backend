@@ -98,6 +98,7 @@ class JobAiRun(BaseModel, db.Model):
     __tablename__ = "job_ai_runs"
 
     kind: Mapped[str] = mapped_column(String(16), nullable=False)  # "batch" or "trial"
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)  # "anthropic" or "openai"
     model: Mapped[str] = mapped_column(String(64), nullable=False)
     batch_id: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
     adverts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

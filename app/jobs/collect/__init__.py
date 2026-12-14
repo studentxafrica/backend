@@ -21,7 +21,6 @@ import logging
 import re
 from dataclasses import dataclass
 
-from flask import current_app
 from sqlalchemy.exc import IntegrityError
 
 from app import db
@@ -100,7 +99,8 @@ def _listing_details(advert: Advert, source: JobSource) -> dict:
 
 
 def ai_check_enabled() -> bool:
-    return bool(current_app.config.get("ANTHROPIC_API_KEY"))
+    from app.jobs.collect.ai import usable_models
+    return bool(usable_models())
 
 
 def list_advert(details: dict) -> tuple[str, str | None, str | None]:

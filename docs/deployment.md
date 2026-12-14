@@ -312,7 +312,9 @@ whose terms have been checked.
 ### The AI check
 
 `flask jobs check-adverts` sends the adverts that passed the keyword check to
-Claude (Anthropic's API) and uses the answers (`app/jobs/collect/check.py`):
+an AI model and uses the answers (`app/jobs/collect/check.py`). Claude
+(Anthropic) is used first, and OpenAI if Claude can't take them
+(`app/jobs/collect/ai.py`):
 
 - **Only suitable adverts reach the review queue:** internships, attachments,
   graduate programmes and entry-level roles in Kenya, or remote and open to
@@ -329,30 +331,37 @@ Claude (Anthropic's API) and uses the answers (`app/jobs/collect/check.py`):
   before use. A summary carrying links or contact details is left out.
 
 Adverts go in one batch per run, at half the usual price; answers usually
-come back within the hour and are taken in by the next run. If the service
-can't be reached, adverts wait and go in the next run. An advert whose answer
-can't be used three times is listed without a draft, as it would be with no
-AI check.
+come back within the hour and are taken in by the next run. If the first
+model's service can't be reached, refuses the batch, or has reached its
+monthly limit, the adverts go to the next model in `JOBS_AI_MODELS`; if none
+can take them, they wait for the next run. An advert whose answer can't be
+used three times is listed without a draft, as it would be with no AI check.
 
 **Settings** in `~/backend/.env`:
 
 | Setting | Value |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | Claude Console (platform.claude.com) > API keys. Without it there is no AI check, and adverts that pass the keyword check go straight to review |
-| `JOBS_AI_MODEL` | optional, default `claude-haiku-5-5`. `claude-sonnet-5-5` or `claude-opus-5-5` if the trial below shows Haiku's drafts aren't good enough |
+| `ANTHROPIC_API_KEY` | Claude Console (platform.claude.com) > API keys |
+| `OPENAI_API_KEY` | OpenAI platform > API keys. Optional: without it, OpenAI models are skipped |
+| `JOBS_AI_MODELS` | optional, default `claude-haiku-5-5,gpt-6-luna`: the models to use, first choice first. Models whose service has no key are skipped. Others with prices in `app/jobs/collect/ai.py`: `claude-sonnet-5-5`, `claude-opus-5-5` |
 | `JOBS_AI_EFFORT` | optional, default `low`; `medium` or `high` think longer and cost more |
-| `JOBS_AI_MONTHLY_LIMIT_USD` | optional, default `5`. Spending per calendar month (UTC); once reached, adverts wait for next month |
+| `ANTHROPIC_MONTHLY_LIMIT_USD`, `OPENAI_MONTHLY_LIMIT_USD` | optional, default `5` each. Spending per calendar month (UTC) with each service; once one is reached, its adverts go to the next model or wait for next month |
 
-The limit counts each batch at the most it could cost until its real cost is
-known, so it is never overshot. As a second guard, set a spending limit on the
-Claude Console account too.
+With no key at all there is no AI check, and adverts that pass the keyword
+check go straight to review. Each limit counts a batch at the most it could
+cost until its real cost is known, so it is never overshot. As a second
+guard, set spending limits on the Claude Console and OpenAI accounts too.
+
+Changing which models are used, or their order, is a settings change. Using a
+model not yet listed in `app/jobs/collect/ai.py` means adding its prices
+there; using another service means adding a provider there.
 
 **Choosing the model.** Before relying on the drafts, compare models on real
-adverts (about 50; billed, under USD 1 for Haiku and Sonnet together):
+adverts (about 50; billed, under USD 1 for these three together):
 
 ```sh
 FLASK_ENV=production .venv/bin/flask --app wsgi jobs try-models \
-    --model claude-haiku-5-5 --model claude-sonnet-5-5 --sample 50 --out ~/model-trial.csv
+    --model claude-haiku-5-5 --model gpt-6-luna --model claude-sonnet-5-5 --sample 50 --out ~/model-trial.csv
 ```
 
 This asks each model about the same adverts and writes the answers side by
@@ -386,7 +395,7 @@ WantedBy=timers.target
 
 then `sudo systemctl daemon-reload && sudo systemctl enable --now
 studentx-jobs-check.timer`. Each run prints what it listed, dropped and sent,
-and this month's spending against the limit (`journalctl -u
+and this month's spending with each service against its limit (`journalctl -u
 studentx-jobs-check.service`). For staging, `studentx-jobs-check-staging`
 with the staging user and paths; staging can share the key or have its own.
 

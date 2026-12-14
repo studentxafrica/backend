@@ -37,6 +37,7 @@ def upgrade() -> None:
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('kind', sa.String(length=16), nullable=False),
+        sa.Column('provider', sa.String(length=32), nullable=False),
         sa.Column('model', sa.String(length=64), nullable=False),
         sa.Column('batch_id', sa.String(length=128), nullable=True),
         sa.Column('adverts', sa.Integer(), nullable=False),

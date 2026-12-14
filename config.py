@@ -61,14 +61,18 @@ class Config:
     # sources can't be read (see app/jobs/collect/readers.py).
     RELIEFWEB_APPNAME = os.environ.get("RELIEFWEB_APPNAME")
 
-    # The AI service that checks collected adverts and drafts their summaries
-    # (app/jobs/collect/check.py). Without a key, adverts that pass the keyword
-    # check go straight to review, as before.
+    # The AI services that check collected adverts and draft their summaries
+    # (app/jobs/collect/check.py). JOBS_AI_MODELS lists models in order of
+    # preference; those whose service has no key are skipped, and the next is
+    # used when one is unavailable or over its limit. With no key at all,
+    # adverts that pass the keyword check go straight to review, as before.
     ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
-    JOBS_AI_MODEL = os.environ.get("JOBS_AI_MODEL", "claude-haiku-5-5")
+    OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
+    JOBS_AI_MODELS = os.environ.get("JOBS_AI_MODELS", "claude-haiku-5-5,gpt-6-luna")
     JOBS_AI_EFFORT = os.environ.get("JOBS_AI_EFFORT", "low")
-    # US dollars a calendar month (UTC). Adverts wait for next month once it is reached.
-    JOBS_AI_MONTHLY_LIMIT_USD = float(os.environ.get("JOBS_AI_MONTHLY_LIMIT_USD", "5"))
+    # US dollars per calendar month (UTC), for each service.
+    ANTHROPIC_MONTHLY_LIMIT_USD = float(os.environ.get("ANTHROPIC_MONTHLY_LIMIT_USD", "5"))
+    OPENAI_MONTHLY_LIMIT_USD = float(os.environ.get("OPENAI_MONTHLY_LIMIT_USD", "5"))
 
     # Mail Sender Settings
     MAIL_DEFAULT_SENDER_EMAIL = os.environ.get("MAIL_DEFAULT_SENDER_EMAIL", "info@studentx.co.ke")
@@ -207,8 +211,9 @@ class TestingConfig(Config):
     BREVO_API_KEY = None
     BREVO_LIST_ID = None
     BREVO_WEBHOOK_TOKEN = None
-    # ...nor the AI service unless a test sets a key and a stand-in client.
+    # ...nor the AI services unless a test sets a key and a stand-in client.
     ANTHROPIC_API_KEY = None
+    OPENAI_API_KEY = None
     TESTING = True
     # Fixed values so tests never depend on the developer's environment.
     SECRET_KEY = "test-secret-key-not-used-outside-the-test-suite"
