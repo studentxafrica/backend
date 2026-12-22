@@ -8,7 +8,7 @@ drafting their details and summary.
 Adverts that pass the keyword check wait here (outcome "waiting"). Each run
 first takes in the answers to batches sent earlier, then sends the adverts
 still waiting as a new batch. Batches cost half as much as single requests and
-usually finish within the hour; nobody is waiting on them.
+can take up to a day to finish; nobody is waiting on them.
 
 For each advert the model answers in a fixed shape (AdvertReading): whether
 it is an internship, attachment, graduate programme or entry-level role in
@@ -174,11 +174,21 @@ class Unusable(Exception):
 
 
 @dataclass
+class Unfinished:
+    service: str
+    adverts: int
+    answered: int
+    sent_at: datetime
+
+
+@dataclass
 class Summary:
     listed: int = 0
     dropped: int = 0
     sent: int = 0
     waiting: int = 0
+    # Batches sent earlier that the service hasn't finished yet.
+    unfinished: list[Unfinished] = field(default_factory=list)
     # Service -> (spent this month, monthly limit), in US dollars.
     spending: dict[str, tuple[Decimal, Decimal]] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
@@ -359,14 +369,16 @@ def _take_in(answer: Answer, model: str) -> str:
 
 def take_in_results(providers: dict, summary: Summary) -> None:
     """Use the answers of batches that have finished."""
-    for run_id, provider_name, batch_id, model in db.session.query(
-            JobAiRun.id, JobAiRun.provider, JobAiRun.batch_id, JobAiRun.model).filter(
-            JobAiRun.kind == "batch", JobAiRun.ended_at.is_(None)).all():
+    for run_id, provider_name, batch_id, model, size, sent_at in db.session.query(
+            JobAiRun.id, JobAiRun.provider, JobAiRun.batch_id, JobAiRun.model, JobAiRun.adverts,
+            JobAiRun.created_at).filter(JobAiRun.kind == "batch", JobAiRun.ended_at.is_(None)).all():
         if not current_app.config.get(PROVIDERS[provider_name].key_setting):
             continue  # its key has been removed; the answers wait until it's back
         provider = providers[provider_name]
         try:
-            if not provider.ended(batch_id):
+            progress = provider.progress(batch_id, size)
+            if not progress.ended:
+                summary.unfinished.append(Unfinished(provider_name, size, progress.answered, sent_at))
                 continue
             answers = list(provider.results(batch_id))
         except ServiceError as error:

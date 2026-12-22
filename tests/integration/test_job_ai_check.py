@@ -86,7 +86,9 @@ class FakeAnthropic:
         return NS(id=batch_id)
 
     def _retrieve(self, batch_id):
-        return NS(id=batch_id, processing_status="ended" if self.batch_store[batch_id]["ended"] else "in_progress")
+        batch = self.batch_store[batch_id]
+        return NS(id=batch_id, processing_status="ended" if batch["ended"] else "in_progress",
+                  request_counts=NS(processing=0 if batch["ended"] else len(batch["requests"]) - batch.get("answered", 0)))
 
     def _results(self, batch_id):
         for request in self.batch_store[batch_id]["requests"]:
@@ -131,10 +133,13 @@ class FakeOpenAI:
 
     def _retrieve(self, batch_id):
         batch = self.batch_store[batch_id]
+        size = len(batch["requests"])
         if not batch["ended"]:
-            return NS(id=batch_id, status="in_progress", output_file_id=None, error_file_id=None)
+            counts = NS(total=size, completed=batch.get("answered", 0), failed=0) if batch.get("answered") is not None else None
+            return NS(id=batch_id, status="in_progress", output_file_id=None, error_file_id=None, request_counts=counts)
         if batch["failed"]:
-            return NS(id=batch_id, status="failed", output_file_id=None, error_file_id=None)
+            return NS(id=batch_id, status="failed", output_file_id=None, error_file_id=None,
+                      request_counts=NS(total=size, completed=0, failed=size))
         out, errors = [], []
         for request in batch["requests"]:
             line = self._line(request["custom_id"], self.service.answer_for(request["text"]))
@@ -142,7 +147,8 @@ class FakeOpenAI:
             (out if ok else errors).append(json.dumps(line))
         self.file_store[f"out_{batch_id}"], self.file_store[f"err_{batch_id}"] = "\n".join(out), "\n".join(errors)
         return NS(id=batch_id, status="completed", output_file_id=f"out_{batch_id}" if out else None,
-                  error_file_id=f"err_{batch_id}" if errors else None)
+                  error_file_id=f"err_{batch_id}" if errors else None,
+                  request_counts=NS(total=size, completed=len(out), failed=len(errors)))
 
     def _content(self, file_id):
         return NS(text=self.file_store[file_id])
@@ -661,3 +667,46 @@ def test_placeholder_courses_are_left_out_of_the_draft(service, board, fetch):
     service.finish()
     check.run(providers=service.providers, fetch=fetch)
     assert listings()["Software Engineering Intern"].courses == ["Computer Science", "Business-related discipline"]
+
+
+# Batches the service hasn't finished ---------------------------------------
+
+def test_a_batch_still_being_answered_is_reported_with_its_progress(app, service, with_openai, board, fetch, monkeypatch):
+    from app.jobs import cli
+    monkeypatch.setitem(app.config, "JOBS_AI_MODELS", "gpt-6-luna")
+    board(gh_job(1), gh_job(2, "Data Intern"))
+    collect(fetch=fetch)
+    check.run(providers=service.providers, fetch=fetch)
+    [batch] = service.openai.batch_store.values()
+    monkeypatch.setattr(check, "make_providers", lambda: service.providers)
+
+    # While the service is still validating it, there are no counts yet.
+    output = app.test_cli_runner().invoke(cli.jobs_cli, ["check-adverts"]).output
+    assert "0 listed for review, 0 dropped, 0 sent for checking, 2 waiting." in output
+    assert "Still with openai: 2 adverts sent 0 minutes ago, 0 answered so far. A batch can take up to a day." in output
+
+    batch["answered"] = 1
+    output = app.test_cli_runner().invoke(cli.jobs_cli, ["check-adverts"]).output
+    assert "Still with openai: 2 adverts sent 0 minutes ago, 1 answered so far." in output
+
+    service.finish()
+    output = app.test_cli_runner().invoke(cli.jobs_cli, ["check-adverts"]).output
+    assert "2 listed for review" in output and "Still with" not in output
+
+
+def test_an_unfinished_anthropic_batch_counts_what_is_no_longer_processing(service, board, fetch):
+    board(gh_job(1), gh_job(2, "Data Intern"), gh_job(3, "Finance Intern"))
+    collect(fetch=fetch)
+    check.run(providers=service.providers, fetch=fetch)
+    [batch] = service.anthropic.batch_store.values()
+    batch["answered"] = 2
+    [unfinished] = check.run(providers=service.providers, fetch=fetch).unfinished
+    assert (unfinished.service, unfinished.adverts, unfinished.answered) == ("anthropic", 3, 2)
+
+
+def test_how_long_ago_a_batch_was_sent():
+    from datetime import timedelta, timezone
+    from app.jobs.cli import _ago
+    from app.jobs.service import utcnow
+    assert _ago(utcnow() - timedelta(hours=1, minutes=11, seconds=5)) == "1 hour 11 minutes ago"
+    assert _ago((utcnow() - timedelta(hours=3, minutes=1)).replace(tzinfo=timezone.utc)) == "3 hours 1 minute ago"

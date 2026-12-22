@@ -58,6 +58,13 @@ class Prompt:
     effort: str
 
 
+@dataclass
+class Progress:
+    """Where a batch has got to: finished (one way or another), and how many of its adverts are answered."""
+    ended: bool
+    answered: int
+
+
 class ServiceError(Exception):
     """The service couldn't be reached or refused the request; another model may be tried."""
 
@@ -120,11 +127,14 @@ class AnthropicProvider:
         except anthropic.APIError as error:
             raise ServiceError(type(error).__name__) from error
 
-    def ended(self, batch_id: str) -> bool:
+    def progress(self, batch_id: str, size: int) -> Progress:
         try:
-            return self.client.messages.batches.retrieve(batch_id).processing_status == "ended"
+            batch = self.client.messages.batches.retrieve(batch_id)
         except anthropic.APIError as error:
             raise ServiceError(type(error).__name__) from error
+        # Only the count still processing moves before the whole batch ends.
+        return Progress(ended=batch.processing_status == "ended",
+                        answered=max(0, size - batch.request_counts.processing))
 
     def results(self, batch_id: str) -> Iterable[Answer]:
         try:
@@ -207,11 +217,14 @@ class OpenAIProvider:
         except openai.APIError as error:
             raise ServiceError(type(error).__name__) from error
 
-    def ended(self, batch_id: str) -> bool:
+    def progress(self, batch_id: str, size: int) -> Progress:
         try:
-            return self.client.batches.retrieve(batch_id).status in self.ENDED
+            batch = self.client.batches.retrieve(batch_id)
         except openai.APIError as error:
             raise ServiceError(type(error).__name__) from error
+        counts = batch.request_counts  # missing while the batch is still being validated
+        return Progress(ended=batch.status in self.ENDED,
+                        answered=(counts.completed + counts.failed) if counts else 0)
 
     def results(self, batch_id: str) -> Iterable[Answer]:
         try:
