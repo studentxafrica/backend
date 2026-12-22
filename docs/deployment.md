@@ -395,8 +395,10 @@ an AI model and uses the answers (`app/jobs/collect/check.py`). Claude
   material to assess, the model has no tools, and its answer is checked
   before use. A summary carrying links or contact details is left out.
 
-Adverts go in one batch per run, at half the usual price; answers usually
-come back within the hour and are taken in by the next run. If the first
+Adverts go in one batch per run, at half the usual price. Answers come back
+when the service has worked through the batch, which can take up to a day
+(Claude's batches often finish within the hour), and are taken in by the
+next run after that. Until then the command says how far each batch has got. If the first
 model's service can't be reached, refuses the batch, or has reached its
 monthly limit, the adverts go to the next model in `JOBS_AI_MODELS`; if none
 can take them, they wait for the next run. An advert whose answer can't be

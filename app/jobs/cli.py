@@ -9,6 +9,7 @@
     flask jobs add-sample-sources           add a sample of sources (development and staging only)
 """
 import csv
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import click
@@ -19,7 +20,7 @@ from app import db
 from app.jobs.collect import ai, check, collect, upkeep
 from app.jobs.collect.fetch import Fetcher
 from app.jobs.samples import SAMPLE_SOURCES
-from app.jobs.service import JobError
+from app.jobs.service import JobError, utcnow
 from app.jobs.sources import add_source, health
 from app.models.job_source import SOURCE_STATUS, JobSource
 
@@ -97,12 +98,26 @@ def add_sample_sources_command():
     click.echo(f"Added {added} sample sources.")
 
 
+def _ago(moment: datetime) -> str:
+    """ "3 hours 5 minutes ago", for a time in UTC (stored with or without its zone). """
+    if moment.tzinfo:
+        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    minutes = max(0, int((utcnow() - moment).total_seconds() // 60))
+    hours, minutes = divmod(minutes, 60)
+    parts = [f"{hours} hour{'s' * (hours != 1)}"] if hours else []
+    parts.append(f"{minutes} minute{'s' * (minutes != 1)}")
+    return " ".join(parts) + " ago"
+
+
 @jobs_cli.command("check-adverts")
 def check_adverts_command():
     """Check collected adverts with the AI service. Run hourly by a timer; see docs/deployment.md."""
     summary = check.run()
     click.echo(f"{summary.listed} listed for review, {summary.dropped} dropped, {summary.sent} sent for checking, "
                f"{summary.waiting} waiting.")
+    for batch in summary.unfinished:
+        click.echo(f"Still with {batch.service}: {batch.adverts} advert{'s' * (batch.adverts != 1)} sent "
+                   f"{_ago(batch.sent_at)}, {batch.answered} answered so far. A batch can take up to a day.")
     for service, (spent, limit) in summary.spending.items():
         click.echo(f"Spent this month with {service}: ${spent:.4f} of ${limit:.2f}.")
     for problem in summary.problems:
