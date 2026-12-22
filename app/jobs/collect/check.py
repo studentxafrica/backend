@@ -252,9 +252,21 @@ def _clean_summary(summary: str | None) -> str | None:
     return _clip(summary, SUMMARY_LIMIT)
 
 
+# Wording that, on its own, names no course: "Relevant field", "a related
+# field", "Related domains", "any other relevant discipline".
+_NOT_A_COURSE = re.compile(
+    r"\b(a|an|any|the|other|or|and|of|in|relevant|related|similar|appropriate|equivalent|"
+    r"fields?|disciplines?|domains?|areas?|subjects?|study|studies)\b|[^\w\s]", re.I)
+
+
 def _clean_courses(courses: list[str]) -> list[str]:
-    cleaned = [_clip(course, 128) for course in courses if course and course.strip()]
-    return list(dict.fromkeys(cleaned))[:20]
+    """The courses named, without placeholders like "Relevant field", once each."""
+    cleaned = {}
+    for course in courses:
+        course = _clip((course or "").strip(), 128)
+        if course and _NOT_A_COURSE.sub(" ", course).strip():
+            cleaned.setdefault(course.casefold(), course)
+    return list(cleaned.values())[:20]
 
 
 def listing_details(record: CollectedAdvert, reading: AdvertReading) -> dict:

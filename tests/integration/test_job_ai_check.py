@@ -648,3 +648,16 @@ def test_a_deadline_that_isnt_a_date_counts_as_not_given(app, service, with_open
 def test_an_unusable_answer_says_what_was_wrong_with_it():
     with pytest.raises(check.Unusable, match=r"job_type: Input should be .*\(got 'senior_role'\)"):
         check.read_answer(check.Answer("1", "answer", text=json.dumps(reading(job_type="senior_role"))))
+
+
+
+def test_placeholder_courses_are_left_out_of_the_draft(service, board, fetch):
+    board(gh_job(1))
+    service.answers["Software Engineering Intern"] = reading(courses=[
+        "Computer Science", "Relevant field", "a related field", "Related domains", "any other relevant discipline",
+        "computer science", "Business-related discipline", "  "])
+    collect(fetch=fetch)
+    check.run(providers=service.providers, fetch=fetch)
+    service.finish()
+    check.run(providers=service.providers, fetch=fetch)
+    assert listings()["Software Engineering Intern"].courses == ["Computer Science", "Business-related discipline"]
