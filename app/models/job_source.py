@@ -6,9 +6,9 @@ ReliefWeb jobs API, or an employer's careers page. Administrators add, pause
 and remove sources; `flask jobs collect` reads the active ones daily. See
 app/jobs/collect/.
 """
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app import db
@@ -88,9 +88,11 @@ class CollectedAdvert(BaseModel, db.Model):
     page_read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    # Successful readings of its source in a row that didn't have it. At
-    # GONE_AFTER (app/jobs/collect/__init__.py) the advert counts as taken down.
-    missed_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Days with a full reading of its source that didn't have it, since it was
+    # last seen, and the latest of them. At GONE_AFTER
+    # (app/jobs/collect/__init__.py) the advert counts as taken down.
+    missed_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_missed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
 
 class JobAiRun(BaseModel, db.Model):

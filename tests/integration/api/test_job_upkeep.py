@@ -30,6 +30,16 @@ def approve(listing_id):
     return service.approve(listing_id, "admin:tim")
 
 
+@pytest.fixture
+def next_day(monkeypatch):
+    """Moves collection on a day each call, as the daily run does."""
+    days = iter(range(1, 100))
+    def _next_day():
+        day = today() + timedelta(days=next(days))
+        monkeypatch.setattr("app.jobs.collect.today", lambda: day)
+    return _next_day
+
+
 def reload(listing_id):
     from app import db
     from app.models import JobListing
@@ -39,7 +49,7 @@ def reload(listing_id):
 
 # Adverts taken down -------------------------------------------------------
 
-def test_a_live_listing_closes_once_two_readings_in_a_row_no_longer_have_its_advert(web, run, source, client):
+def test_a_live_listing_closes_once_its_advert_is_missing_on_two_days(web, run, source, client, next_day):
     source()
     web.pages[GH] = board(1, 2)
     run()
@@ -51,8 +61,12 @@ def test_a_live_listing_closes_once_two_readings_in_a_row_no_longer_have_its_adv
     web.pages[GH] = board(2)
     assert run()["Acme"].taken_down == 0
     assert reload(job.id).status == "live"  # once could be the page leaving it out
+    assert run()["Acme"].taken_down == 0  # nor does reading it again the same day
+    assert reload(job.id).status == "live"
 
-    assert run()["Acme"].taken_down == 1
+    next_day()
+    result = run()["Acme"]
+    assert (result.taken_down, result.listings_closed, result.listings_rejected) == (1, 1, 0)
     job = reload(job.id)
     assert (job.status, job.closed_by, job.closed_reason) == ("closed", "automatic", "The employer took the advert down.")
     assert client.get(f"{JOBS}/{job.id}").status_code == 410
@@ -61,7 +75,7 @@ def test_a_live_listing_closes_once_two_readings_in_a_row_no_longer_have_its_adv
     assert db.session.query(JobListingReport).filter_by(listing_id=job.id, resolved_at=None).count() == 0
 
 
-def test_seeing_the_advert_again_starts_the_count_over(web, run, source):
+def test_seeing_the_advert_again_starts_the_count_over(web, run, source, next_day):
     source()
     web.pages[GH] = board(1)
     run()
@@ -69,24 +83,42 @@ def test_seeing_the_advert_again_starts_the_count_over(web, run, source):
     service.edit_listing(job.id, {"summary": "Build things", "type": "internship"})
     approve(job.id)
     for page in (board(), board(1), board(), board(1)):
+        next_day()
         web.pages[GH] = page
         run()
     assert reload(job.id).status == "live"
 
 
-def test_a_listing_waiting_for_review_is_rejected_when_its_advert_is_taken_down(web, run, source):
+def test_seeing_the_advert_later_the_same_day_starts_the_count_over(web, run, source, next_day):
+    source()
+    web.pages[GH] = board(1)
+    run()
+    web.pages[GH] = board()
+    run()
+    web.pages[GH] = board(1)
+    run()
+    next_day()
+    web.pages[GH] = board()
+    run()
+    assert collected()[advert(1)].missed_days == 1
+
+
+def test_a_listing_waiting_for_review_is_rejected_when_its_advert_is_taken_down(web, run, source, next_day):
     source()
     web.pages[GH] = board(1)
     run()
     web.pages[GH] = board()  # an employer can close every job they had
-    run(), run()
+    run()
+    next_day()
+    result = run()["Acme"]
+    assert (result.taken_down, result.listings_closed, result.listings_rejected) == (1, 0, 1)
     job = listings()[advert(1)]
     assert (job.status, job.rejected_by, job.rejection_reason) == (
         "rejected", "automatic", "The employer took the advert down before it was reviewed.")
 
 
 def test_an_advert_waiting_for_the_ai_check_is_dropped_when_taken_down_and_checked_again_if_it_returns(
-        web, run, source, monkeypatch):
+        web, run, source, monkeypatch, next_day):
     monkeypatch.setattr("app.jobs.collect.ai_check_enabled", lambda: True)
     source()
     web.pages[GH] = board(1)
@@ -97,17 +129,22 @@ def test_an_advert_waiting_for_the_ai_check_is_dropped_when_taken_down_and_check
     db.session.commit()
 
     web.pages[GH] = board()
-    run(), run()
+    run()
+    next_day()
+    result = run()["Acme"]
+    assert (result.taken_down, result.listings_closed, result.listings_rejected) == (1, 0, 0)
     record = collected()[advert(1)]
     assert (record.outcome, record.drop_reason, record.check_batch_id) == (
         "dropped", "Taken down before it was checked", None)
 
     web.pages[GH] = board(1)
-    assert run()["Acme"].passed_on == 1
+    result = run()["Acme"]
+    assert (result.passed_on, result.waiting_for_check) == (1, 1)
     assert collected()[advert(1)].outcome == "waiting"
 
 
-def test_a_listing_closed_because_its_advert_was_taken_down_goes_back_for_review_if_it_returns(web, run, source):
+def test_a_listing_closed_because_its_advert_was_taken_down_goes_back_for_review_if_it_returns(
+        web, run, source, next_day):
     source()
     web.pages[GH] = board(1, 2)
     run()
@@ -117,7 +154,9 @@ def test_a_listing_closed_because_its_advert_was_taken_down_goes_back_for_review
         approve(job.id)
     service.close(closed_by_hand.id, "admin:tim")
     web.pages[GH] = board()
-    run(), run()
+    run()
+    next_day()
+    run()
 
     web.pages[GH] = board(1, 2)
     run()
@@ -127,7 +166,7 @@ def test_a_listing_closed_because_its_advert_was_taken_down_goes_back_for_review
     assert reload(closed_by_hand.id).status == "closed"  # a person's decision stands
 
 
-def test_only_readings_that_show_everything_count(web, run, source, app, monkeypatch):
+def test_only_readings_that_show_everything_count(web, run, source, app, monkeypatch, next_day):
     """A failed reading, ReliefWeb's newest hundred of more, or a careers page with nothing on it."""
     monkeypatch.setitem(app.config, "RELIEFWEB_APPNAME", "studentx-test")
     source()
@@ -145,12 +184,14 @@ def test_only_readings_that_show_everything_count(web, run, source, app, monkeyp
     web.pages[GH] = (500, "")
     web.pages[api] = (200, {"totalCount": 250, "data": []})
     web.pages[PAGE] = (200, "<p>Careers</p>")
-    run(), run()
-    assert {record.missed_runs for record in collected().values()} == {0}
+    run()
+    next_day()
+    run()
+    assert {record.missed_days for record in collected().values()} == {0}
 
     web.pages[api] = (200, {"totalCount": 0, "data": []})
     run()
-    assert collected()["https://reliefweb.int/job/1"].missed_runs == 1
+    assert collected()["https://reliefweb.int/job/1"].missed_days == 1
 
 
 # The daily tidy-up --------------------------------------------------------
@@ -289,7 +330,26 @@ def test_the_daily_command_tidies_up_after_reading_the_sources(app, live, monkey
     live(1)
     output = app.test_cli_runner().invoke(args=["jobs", "collect"]).output
     assert "Closed 0 past their deadline. Sent 0 back for review after 30 days without a deadline." in output
-    assert "Checked 1 apply links: 1 not working, 0 sent back for review after 3 days." in output
+    assert "Checked 1 apply link: 1 not working, 0 sent back for review after 3 days." in output
 
     named = app.test_cli_runner().invoke(args=["jobs", "collect", "--source", "Nothing"]).output
-    assert "No source has that name." in named and "apply links" not in named
+    assert "No source has that name." in named and "apply link" not in named
+
+
+def test_the_daily_command_says_what_was_taken_down_and_what_waits_for_the_ai_check(
+        app, web, run, source, monkeypatch, next_day):
+    monkeypatch.setattr("app.jobs.cli.Fetcher", lambda: Fetcher(delay=0, session=web, sleep=lambda s: None))
+    source()
+    web.pages[GH] = board(1, 2)
+    run()
+    approve_ready = listings()[advert(1)]
+    service.edit_listing(approve_ready.id, {"summary": "Build things", "type": "internship"})
+    approve(approve_ready.id)
+    web.pages[GH] = board()
+    run()
+    next_day()
+    monkeypatch.setattr("app.jobs.collect.ai_check_enabled", lambda: True)
+    web.pages[GH] = board(3)
+    output = app.test_cli_runner().invoke(args=["jobs", "collect", "--source", "Acme"]).output
+    assert ("Acme: 1 advert, 1 new or changed passed on (1 to the AI check first), "
+            "2 taken down (1 listing closed, 1 rejected before review)") in output

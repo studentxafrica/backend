@@ -94,8 +94,24 @@ def test_running_one_source_now(client, as_admin, add, fake_web):
     response = client.post(f"{SOURCES}/{source['id']}/run", headers=as_admin)
     assert response.status_code == 200
     data = response.json["data"]
-    assert (data["found"], data["passedOn"], data["error"]) == (1, 1, None)
+    assert (data["found"], data["passedOn"], data["waitingForCheck"], data["error"]) == (1, 1, 0, None)
     assert (data["source"]["health"], data["source"]["lastFound"], data["source"]["lastNew"]) == ("working", 1, 1)
+
+
+def test_running_a_source_says_what_happened_to_listings_whose_adverts_were_taken_down(
+        client, as_admin, add, fake_web, monkeypatch):
+    from datetime import timedelta
+    from app.jobs.service import today
+    source = add()
+    fake_web.pages[GH] = (200, {"jobs": [{"title": "Intern", "absolute_url": "https://boards.greenhouse.io/acme/jobs/1",
+                                          "location": {"name": "Nairobi"}}]})
+    client.post(f"{SOURCES}/{source['id']}/run", headers=as_admin)
+    fake_web.pages[GH] = (200, {"jobs": []})
+    client.post(f"{SOURCES}/{source['id']}/run", headers=as_admin)
+    tomorrow = today() + timedelta(days=1)
+    monkeypatch.setattr("app.jobs.collect.today", lambda: tomorrow)
+    data = client.post(f"{SOURCES}/{source['id']}/run", headers=as_admin).json["data"]
+    assert (data["takenDown"], data["listingsClosed"], data["listingsRejected"]) == (1, 0, 1)
 
 
 def test_failing_sources_come_first_and_are_counted(client, as_admin, add, fake_web):
@@ -153,7 +169,7 @@ def test_the_collect_command_reports_each_source(app, client, as_admin, add, mon
     add(name="Gone", address="gone")
     result = app.test_cli_runner().invoke(args=["jobs", "collect"])
     assert result.exit_code == 0, result.output
-    assert "Acme: 1 adverts, 1 new or changed passed on" in result.output
+    assert "Acme: 1 advert, 1 new or changed passed on" in result.output
     assert "Gone: failed. Nothing at" in result.output
     assert "1 of 2 sources read." in result.output
 

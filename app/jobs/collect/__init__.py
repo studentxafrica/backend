@@ -9,9 +9,10 @@ compared with what was collected before. New adverts that pass a keyword
 check wait for the AI check (app/jobs/collect/check.py), which drops the
 unsuitable ones and lists the rest for review with a drafted summary; without
 the AI service set up, they are listed for review straight away. Changed
-adverts fill in what their listing still lacks. An advert that two readings
-in a row no longer have counts as taken down: its listing closes, or is
-rejected if it was still waiting for review. Each source is read on its own,
+adverts fill in what their listing still lacks. An advert missing from the
+source's readings on two different days, and not seen in between, counts as
+taken down: its listing closes, or is rejected if it was still waiting for
+review. Each source is read on its own,
 so one that fails doesn't stop the others, and its failures are recorded for
 administrators to see.
 
@@ -25,6 +26,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
 from app import db
@@ -46,8 +48,10 @@ KENYA = re.compile(
     r"garissa|kitale|malindi|naivasha|kericho|kiambu|kilifi|lodwar|kakuma|dadaab|turkana|marsabit|isiolo)\b", re.I)
 ANYWHERE = re.compile(r"\b(africa|anywhere|worldwide|global|emea)\b", re.I)
 
-# Successful readings in a row without an advert before it counts as taken
-# down. Two, so a page that leaves something out once doesn't close it.
+# Days with a full reading of the source that didn't have an advert, and none
+# that did, before it counts as taken down. Two, so a page that leaves
+# something out for a while doesn't close it; readings later the same day
+# don't add to the count, as a glitch is likely still there.
 GONE_AFTER = 2
 TAKEN_DOWN = "The employer took the advert down."
 TAKEN_DOWN_BEFORE_REVIEW = "The employer took the advert down before it was reviewed."
@@ -138,19 +142,26 @@ def _fill_in(listing: JobListing, advert: Advert) -> None:
         listing.remote = True
 
 
-def _gone(record: CollectedAdvert) -> None:
-    """The advert has been taken down: its listing closes, or is rejected if nobody had reviewed it yet."""
+def _gone(record: CollectedAdvert) -> str | None:
+    """
+    The advert has been taken down: its listing closes, or is rejected if
+    nobody had reviewed it yet. Returns "closed" or "rejected" for what
+    happened to its listing, or None if it had no listing open.
+    """
     if record.outcome == ADVERT_OUTCOMES["WAITING"]:
         # Not worth checking. An answer to a batch it's in is ignored without the batch id.
         record.outcome, record.drop_reason, record.check_batch_id = (
             ADVERT_OUTCOMES["DROPPED"], TAKEN_DOWN_BEFORE_CHECK, None)
-        return
+        return None
     listing = db.session.get(JobListing, record.listing_id) if record.listing_id else None
     if listing and listing.status == JOB_STATUS["LIVE"]:
         service.close(listing.id, AUTOMATIC, reason=TAKEN_DOWN)
         log.info("Closed %s (%s): the advert was taken down", listing.id, listing.title)
-    elif listing and listing.status == JOB_STATUS["PENDING"]:
+        return "closed"
+    if listing and listing.status == JOB_STATUS["PENDING"]:
         service.reject(listing.id, TAKEN_DOWN_BEFORE_REVIEW, AUTOMATIC)
+        return "rejected"
+    return None
 
 
 def _back_again(record: CollectedAdvert) -> None:
@@ -165,8 +176,11 @@ def _back_again(record: CollectedAdvert) -> None:
         service.reopen(listing.id, reason=BACK_AGAIN)
 
 
-def _handle(advert: Advert, source: JobSource) -> bool:
-    """Record one advert. Returns True if it was new or changed and passed on."""
+def _handle(advert: Advert, source: JobSource) -> str | None:
+    """
+    Record one advert. If it was new or changed and passed on, returns its
+    outcome: listed for review, or waiting for the AI check. Otherwise None.
+    """
     try:
         key = advert_key(advert.url)
     except JobError:
@@ -175,17 +189,17 @@ def _handle(advert: Advert, source: JobSource) -> bool:
     record = db.session.query(CollectedAdvert).filter_by(advert_key=key).one_or_none()
     now = utcnow()
 
-    if record and record.missed_runs:
-        if record.missed_runs >= GONE_AFTER:
+    if record and record.missed_days:
+        if record.missed_days >= GONE_AFTER:
             record_id = record.id
             _back_again(record)
             record = db.session.get(CollectedAdvert, record_id)  # reopening commits
-        record.missed_runs = 0
+        record.missed_days, record.last_missed_on = 0, None
 
     # Dropped as taken down, it's checked again like a new advert.
     if record and record.fingerprint == fingerprint and record.drop_reason != TAKEN_DOWN_BEFORE_CHECK:
         record.last_seen_at = now
-        return False
+        return None
 
     details = None
     if record and record.listing_id:
@@ -215,38 +229,41 @@ def _handle(advert: Advert, source: JobSource) -> bool:
         record.changed_at = now
     record.title = _clip(advert.title, 200) or "(no title)"
     record.fingerprint, record.last_seen_at, record.description = fingerprint, now, advert.description
-    record.missed_runs = 0
+    record.missed_days, record.last_missed_on = 0, None
     record.outcome, record.listing_id, record.drop_reason = outcome, listing_id, reason
     record.details = details
     if outcome == ADVERT_OUTCOMES["WAITING"]:
         # Checked afresh, as the text has changed.
         record.check_attempts, record.page_read_at, record.check_batch_id = 0, None, None
-    return passed_on
+    return outcome if passed_on else None
 
 
-def _notice_missing(source: JobSource, keys: set[str]) -> int:
+def _notice_missing(source: JobSource, keys: set[str], result: Result) -> None:
     """
-    Count a reading that didn't have some of the source's adverts, and act
-    on those it has now missed GONE_AFTER times in a row. Returns how many
-    adverts that was.
+    Count today as a day the source didn't have some of its adverts, unless
+    an earlier reading today already did, and act on those now missing on
+    GONE_AFTER days. Adds them, and what happened to their listings, to result.
     """
+    day = today()
     missing = db.session.query(CollectedAdvert.id).filter(
-        CollectedAdvert.source_id == source.id, CollectedAdvert.missed_runs < GONE_AFTER,
-        CollectedAdvert.advert_key.notin_(keys)).all()
-    gone = 0
+        CollectedAdvert.source_id == source.id, CollectedAdvert.missed_days < GONE_AFTER,
+        CollectedAdvert.advert_key.notin_(keys),
+        or_(CollectedAdvert.last_missed_on.is_(None), CollectedAdvert.last_missed_on < day)).all()
     for (record_id,) in missing:
         record = db.session.get(CollectedAdvert, record_id)
-        record.missed_runs += 1
+        record.missed_days, record.last_missed_on = record.missed_days + 1, day
         db.session.commit()
-        if record.missed_runs == GONE_AFTER:
+        if record.missed_days == GONE_AFTER:
             try:
-                _gone(record)
+                ended = _gone(record)
                 db.session.commit()
-                gone += 1
             except JobError:
                 # Someone decided on the listing at the same moment; theirs stands.
                 db.session.rollback()
-    return gone
+                continue
+            result.taken_down += 1
+            result.listings_closed += ended == "closed"
+            result.listings_rejected += ended == "rejected"
 
 
 def _trusted(source: JobSource, adverts) -> bool:
@@ -265,7 +282,10 @@ class Result:
     source: str
     found: int = 0
     passed_on: int = 0
-    taken_down: int = 0
+    waiting_for_check: int = 0  # of those passed on, the ones the AI check sees before review
+    taken_down: int = 0  # adverts, whether or not they had a listing
+    listings_closed: int = 0
+    listings_rejected: int = 0
     error: str | None = None
 
 
@@ -296,16 +316,17 @@ def collect_source(source: JobSource, fetch: Fetcher) -> Result:
         except JobError:
             pass
         try:
-            passed_on = _handle(advert, source)
+            outcome = _handle(advert, source)
             db.session.commit()
-            result.passed_on += passed_on
+            result.passed_on += outcome is not None
+            result.waiting_for_check += outcome == ADVERT_OUTCOMES["WAITING"]
         except IntegrityError:
             # Collected at the same moment by another run; it will be compared next time.
             db.session.rollback()
     result.found = len(seen)
     source = db.session.get(JobSource, source.id)
     if _trusted(source, adverts):
-        result.taken_down = _notice_missing(source, keys)
+        _notice_missing(source, keys, result)
         source = db.session.get(JobSource, source.id)
     source.last_success_at, source.failures, source.last_error = utcnow(), 0, None
     source.last_found, source.last_new = result.found, result.passed_on
