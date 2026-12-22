@@ -12,6 +12,7 @@ wenv
 .claude
 __pycache__
 .env*
+!.env.example
 *.sqlite3
 *.sqlite
 .env

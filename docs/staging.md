@@ -138,6 +138,10 @@ Generate every secret fresh, with
 production's, or production sign-ins would work on staging.
 
 ```sh
+# Staging's settings: production's, plus the checks that keep it away from
+# real people (see "Settings and environments" in deployment.md).
+APP_ENV=staging
+
 DB_HOST=localhost
 DB_PORT=3306
 DB_NAME=studentx_staging
@@ -178,8 +182,8 @@ tables from the models, then record that they are up to date:
 ```sh
 cd ~/backend
 STAGING_ADMIN_PASSWORD='<choose one>' STAGING_MERCHANT_PASSWORD='<choose one>' \
-  FLASK_ENV=production .venv/bin/python staging-env/scripts/seed.py
-FLASK_ENV=production .venv/bin/alembic stamp head
+  .venv/bin/python staging-env/scripts/seed.py
+.venv/bin/alembic stamp head
 ```
 
 This creates the admin `staging-admin` and an approved merchant
@@ -202,7 +206,6 @@ After=network.target mariadb.service redis-server.service
 User=studentx-staging
 Group=studentx-staging
 WorkingDirectory=/home/studentx-staging/backend
-Environment=FLASK_ENV=production
 ExecStart=/home/studentx-staging/backend/.venv/bin/gunicorn --workers 2 --bind 127.0.0.1:6061 wsgi:app
 Restart=always
 
@@ -216,8 +219,7 @@ sudo systemctl enable --now studentx-backend-staging
 curl -s http://127.0.0.1:6061/healthz
 ```
 
-`FLASK_ENV=production` selects the production settings class, which reads
-this checkout's `.env`. That is what makes it staging.
+`APP_ENV=staging` in this checkout's `.env` is what makes it staging.
 
 **The address.** As the sudo user, create
 `/etc/nginx/sites-available/studentx-backend-staging`:
@@ -250,13 +252,12 @@ sample employers and set up the daily timer as in "Collecting job adverts" in
 deployment.md, with the `studentx-staging` user and paths:
 
 ```sh
-FLASK_ENV=production .venv/bin/flask --app wsgi jobs add-sample-sources
-FLASK_ENV=production .venv/bin/flask --app wsgi jobs collect
+.venv/bin/flask --app wsgi jobs add-sample-sources
+.venv/bin/flask --app wsgi jobs collect
 ```
 
-The sample command only runs where email goes to the Mailtrap test inbox
-(`MAILTRAP_SANDBOX_INBOX_ID` is set), so it can't be run on production by
-mistake.
+The sample command refuses to run in production, so it can't add
+unreviewed sources there by mistake.
 
 To try the AI check too, add `ANTHROPIC_API_KEY` (and `OPENAI_API_KEY` for
 the fallback) to staging's `.env` and set up its hourly timer ("The AI check"

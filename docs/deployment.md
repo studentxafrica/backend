@@ -28,9 +28,50 @@ copy instead. See [staging.md](staging.md).
                     └──────────────────────────────────────────────────┘
 ```
 
-The backend service sets `FLASK_ENV=production` in its systemd unit, so it
-runs `ProductionConfig`. No Celery worker runs for StudentX, so background
-tasks (such as coupon CSV uploads) are queued but never processed.
+The checkout's `.env` sets `APP_ENV=production`, so the service, its timers
+and any command run in `~/backend` use the production settings (see
+"Settings and environments" below). No Celery worker runs for StudentX, so
+background tasks (such as coupon CSV uploads) are queued but never processed.
+
+### Settings and environments
+
+Each checkout keeps its settings in `~/backend/.env` (mode 600, never
+committed); `.env.example` lists every setting. `APP_ENV` picks the
+environment:
+
+| `APP_ENV` | Used by | Differences |
+|---|---|---|
+| `production` | `/home/studentx/backend` | Refuses to start without its database, Cloudinary and signing secrets |
+| `staging` | `/home/studentx-staging/backend` | Production's settings, and also requires the Mailtrap test inbox and staging's own addresses, so nothing reaches real people or links to the live sites |
+| `development` | developers' machines (the default) | Debug on; a local database if none is set |
+| `test` | the test suite | A throwaway database; no outside services |
+
+A setting in the process environment wins over `.env`. When one that an
+environment needs is missing, the app stops at startup and names it.
+`/healthz` reports the environment, and each deploy checks the new code starts
+in the one expected for its branch, so a `.env` without the right `APP_ENV`
+stops the deploy before the running service is touched.
+
+Older service files set `FLASK_ENV=production`; it is still read when
+`APP_ENV` isn't set, with a warning in the log, and can be removed from them.
+
+### Logs
+
+The API, its timers and commands log to standard error, which systemd keeps
+in the journal, rotated and searchable:
+
+```sh
+journalctl -u studentx-backend -f                  # follow the API
+journalctl -u studentx-backend -p warning --since today   # warnings and errors
+journalctl -u studentx-jobs-collect -n 50          # the last collection run
+```
+
+`LOG_LEVEL` sets how much is logged (`INFO` by default; `DEBUG` also shows
+each request to outside services). To keep a file as well, set `LOG_FILE` to
+an absolute path and rotate it with logrotate (`copytruncate` isn't needed:
+the app reopens the file when it is moved). Older versions wrote
+`~/backend/app_prod.log`; it is no longer written and can be archived or
+deleted.
 
 ### Backend deploys
 
@@ -169,8 +210,8 @@ To check or apply migrations by hand:
 
 ```sh
 cd ~/backend
-FLASK_ENV=production .venv/bin/alembic current        # expect 8d731acd55df or later
-FLASK_ENV=production .venv/bin/alembic upgrade head
+.venv/bin/alembic current        # expect 8d731acd55df or later
+.venv/bin/alembic upgrade head
 ```
 
 `.venv/bin/alembic downgrade -1` undoes the last one. `f3d1c0a7e2b9`
@@ -197,11 +238,10 @@ made in the admin portal; `flask drops set-venue-pin <drop-id>` sets the
 PIN a venue uses to mark passes as used.
 
 Run every `flask` and `alembic` command on the server as the app user, from
-`~/backend`, with the production settings; without `FLASK_ENV=production`
-they start with the development settings instead:
+`~/backend`; the checkout's `.env` gives them the right settings:
 
 ```sh
-FLASK_ENV=production .venv/bin/flask --app wsgi drops seed-studentxmas
+.venv/bin/flask --app wsgi drops seed-studentxmas
 ```
 
 ## Collecting job adverts
@@ -264,7 +304,6 @@ Type=oneshot
 User=studentx
 Group=studentx
 WorkingDirectory=/home/studentx/backend
-Environment=FLASK_ENV=production
 ExecStart=/home/studentx/backend/.venv/bin/flask --app wsgi jobs collect
 TimeoutStartSec=1h
 ```
@@ -299,9 +338,9 @@ with the `studentx-staging` user and paths.
 **By hand**, as the app user from `~/backend`:
 
 ```sh
-FLASK_ENV=production .venv/bin/flask --app wsgi jobs collect             # every active source
-FLASK_ENV=production .venv/bin/flask --app wsgi jobs collect --source KRA
-FLASK_ENV=production .venv/bin/flask --app wsgi jobs sources             # how each source's last run went
+.venv/bin/flask --app wsgi jobs collect             # every active source
+.venv/bin/flask --app wsgi jobs collect --source KRA
+.venv/bin/flask --app wsgi jobs sources             # how each source's last run went
 ```
 
 `flask jobs add-sample-sources` adds a sample of employers for trying
@@ -360,7 +399,7 @@ there; using another service means adding a provider there.
 adverts (about 50; billed, under USD 1 for these three together):
 
 ```sh
-FLASK_ENV=production .venv/bin/flask --app wsgi jobs try-models \
+.venv/bin/flask --app wsgi jobs try-models \
     --model claude-haiku-5-5 --model gpt-6-luna --model claude-sonnet-5-5 --sample 50 --out ~/model-trial.csv
 ```
 
@@ -450,8 +489,8 @@ the server's `.env`:
 
 Then:
 
-1. Restart the application, and run `FLASK_ENV=production .venv/bin/flask --app wsgi brevo sync --dry-run`
-   to see what will be sent, then `FLASK_ENV=production .venv/bin/flask --app wsgi brevo sync` to add every
+1. Restart the application, and run `.venv/bin/flask --app wsgi brevo sync --dry-run`
+   to see what will be sent, then `.venv/bin/flask --app wsgi brevo sync` to add every
    consenting member to the list.
 2. In Brevo > Settings > Webhooks, add a marketing webhook to
    `https://api.studentx.co.ke/api/v1/integrations/brevo/webhook` for the

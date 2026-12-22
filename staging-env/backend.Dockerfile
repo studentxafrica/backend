@@ -1,4 +1,4 @@
-# The API as production runs it: Python 3.12, gunicorn 23, FLASK_ENV=production.
+# The API as production runs it: Python 3.12, gunicorn 23, APP_ENV=production.
 FROM python:3.12-slim
 
 RUN apt-get update \
@@ -14,7 +14,7 @@ ARG REVISION=unknown
 RUN echo "$REVISION" > REVISION
 
 # sitecustomize.py in this folder points Mailtrap at the local stand-in.
-ENV FLASK_ENV=production \
+ENV APP_ENV=production \
     PYTHONPATH=/app/staging-env/python \
     PYTHONUNBUFFERED=1 \
     GUNICORN_WORKERS=3
