@@ -132,7 +132,7 @@ def check_links(fetch: Fetcher, summary: Upkeep) -> None:
         db.session.commit()
         summary.links_checked += 1
         if failures >= LINK_FAILURE_DAYS:
-            service.send_back(listing_id, f"The apply link hasn't worked since {_day(since)}: {problem}.")
+            service.send_back(listing_id, f"The apply link hasn't worked since {_day(since)} ({problem}).")
             summary.links_sent_back += 1
             log.info("Sent %s back for review: its apply link has failed since %s", listing_id, since)
 

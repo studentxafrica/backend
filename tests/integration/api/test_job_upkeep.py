@@ -232,7 +232,7 @@ def test_an_apply_link_that_fails_three_days_in_a_row_sends_its_listing_back_for
     assert sites.check(on=2).links_sent_back == 1
     listing = reload(job)
     assert listing.status == "pending"
-    assert listing.return_reason == f"The apply link hasn't worked since {today().day} {today():%b}: the page wasn't found."
+    assert listing.return_reason == f"The apply link hasn't worked since {today().day} {today():%b} (the page wasn't found)."
     assert client.get(f"{JOBS}?per_page=50").json["data"]["jobs"] == []
 
 
