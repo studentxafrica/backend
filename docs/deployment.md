@@ -278,9 +278,10 @@ to a role that has closed. Students stop seeing a listing at midnight
 (Nairobi time) on its deadline, even if the daily run fails. The daily run
 also does the following:
 
-- **Advert taken down.** When two readings of a source in a row no longer
-  have an advert, its listing closes, or is rejected if it was still waiting
-  for review. The admin portal gives the reason. If the advert comes back,
+- **Advert taken down.** When the source's readings on two different days
+  no longer have an advert, and none in between did, its listing closes, or
+  is rejected if it was still waiting for review. Reading a source again the
+  same day doesn't bring that forward. The admin portal gives the reason. If the advert comes back,
   the listing goes back to the review queue. ReliefWeb only counts when it
   sent every matching advert, not just the newest hundred. A careers page
   that shows no adverts at all doesn't count, since that more often means

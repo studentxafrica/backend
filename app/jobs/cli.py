@@ -43,8 +43,14 @@ def collect_command(names, delay):
         if result.error:
             click.echo(f"{result.source}: failed. {result.error}")
         else:
-            taken_down = f", {result.taken_down} taken down" if result.taken_down else ""
-            click.echo(f"{result.source}: {result.found} adverts, {result.passed_on} new or changed passed on{taken_down}")
+            taken_down = ""
+            if result.taken_down:
+                ended = [f"{result.listings_closed} listing{'s' * (result.listings_closed != 1)} closed",
+                         f"{result.listings_rejected} rejected before review"]
+                taken_down = f", {result.taken_down} taken down ({', '.join(ended)})"
+            checking = f" ({result.waiting_for_check} to the AI check first)" if result.waiting_for_check else ""
+            click.echo(f"{result.source}: {result.found} advert{'s' * (result.found != 1)}, "
+                       f"{result.passed_on} new or changed passed on{checking}{taken_down}")
     if results:
         failed = sum(1 for r in results if r.error)
         click.echo(f"{len(results) - failed} of {len(results)} sources read.")
@@ -54,7 +60,8 @@ def collect_command(names, delay):
     summary = upkeep.upkeep(fetch)
     click.echo(f"Closed {summary.past_deadline} past their deadline. "
                f"Sent {summary.undated_sent_back} back for review after 30 days without a deadline.")
-    click.echo(f"Checked {summary.links_checked} apply links: {summary.links_failing} not working, "
+    links = f"{summary.links_checked} apply link{'s' * (summary.links_checked != 1)}"
+    click.echo(f"Checked {links}: {summary.links_failing} not working, "
                f"{summary.links_sent_back} sent back for review after {upkeep.LINK_FAILURE_DAYS} days.")
     for problem in summary.problems:
         click.echo(problem)

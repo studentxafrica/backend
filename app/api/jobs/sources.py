@@ -83,4 +83,7 @@ def admin_run_source(source_id):
     result = collect_source(source, Fetcher())
     source = service.get_source(source_id)
     return jsonify({"data": {"source": _view(source), "found": result.found, "passedOn": result.passed_on,
-                             "takenDown": result.taken_down, "error": result.error}}), 200
+                             "waitingForCheck": result.waiting_for_check,
+                             "takenDown": result.taken_down,
+                             "listingsClosed": result.listings_closed, "listingsRejected": result.listings_rejected,
+                             "error": result.error}}), 200
