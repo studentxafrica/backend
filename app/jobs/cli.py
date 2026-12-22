@@ -1,7 +1,8 @@
 """
 `flask jobs ...` commands.
 
-    flask jobs collect [--source NAME]...   read the active sources (or those named) now
+    flask jobs collect [--source NAME]...   read the active sources (or only those named) and,
+                                            for all of them, tidy up the live listings
     flask jobs check-adverts                take in AI check answers and send what's waiting
     flask jobs try-models --model M...      compare AI models on a sample of real adverts
     flask jobs sources                      list the sources and how their last runs went
@@ -15,7 +16,7 @@ from flask import current_app
 from flask.cli import AppGroup
 
 from app import db
-from app.jobs.collect import ai, check, collect
+from app.jobs.collect import ai, check, collect, upkeep
 from app.jobs.collect.fetch import Fetcher
 from app.jobs.samples import SAMPLE_SOURCES
 from app.jobs.service import JobError
@@ -29,19 +30,34 @@ jobs_cli = AppGroup("jobs", help="Jobs: collecting adverts and managing where th
 @click.option("--source", "names", multiple=True, help="Only this source (by name), even if paused. Repeatable.")
 @click.option("--delay", type=float, default=None, help="Seconds between requests to one site (default 5).")
 def collect_command(names, delay):
-    """Read job adverts from the sources. Run daily by a timer; see docs/deployment.md."""
-    fetch = Fetcher(delay=delay) if delay is not None else None
+    """
+    Read job adverts from the sources, then close listings that are no longer
+    open and check apply links (not when sources are named). Run daily by a
+    timer; see docs/deployment.md.
+    """
+    fetch = Fetcher(delay=delay) if delay is not None else Fetcher()
     results = collect(list(names) or None, fetch=fetch)
     if not results:
         click.echo("No sources to read." if not names else "No source has that name.")
-        return
     for result in results:
         if result.error:
             click.echo(f"{result.source}: failed. {result.error}")
         else:
-            click.echo(f"{result.source}: {result.found} adverts, {result.passed_on} new or changed passed on")
-    failed = sum(1 for r in results if r.error)
-    click.echo(f"{len(results) - failed} of {len(results)} sources read.")
+            taken_down = f", {result.taken_down} taken down" if result.taken_down else ""
+            click.echo(f"{result.source}: {result.found} adverts, {result.passed_on} new or changed passed on{taken_down}")
+    if results:
+        failed = sum(1 for r in results if r.error)
+        click.echo(f"{len(results) - failed} of {len(results)} sources read.")
+    if names:
+        return
+
+    summary = upkeep.upkeep(fetch)
+    click.echo(f"Closed {summary.past_deadline} past their deadline. "
+               f"Sent {summary.undated_sent_back} back for review after 30 days without a deadline.")
+    click.echo(f"Checked {summary.links_checked} apply links: {summary.links_failing} not working, "
+               f"{summary.links_sent_back} sent back for review after {upkeep.LINK_FAILURE_DAYS} days.")
+    for problem in summary.problems:
+        click.echo(problem)
 
 
 @jobs_cli.command("sources")

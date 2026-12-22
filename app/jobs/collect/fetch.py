@@ -24,6 +24,10 @@ class Blocked(SourceError):
     """The site's robots rules don't allow the request."""
 
 
+class Unreachable(SourceError):
+    """No answer from the site: it couldn't be found, refused the connection, or took too long."""
+
+
 class Fetcher:
     def __init__(self, delay: float = DEFAULT_DELAY, session=None, sleep=time.sleep, clock=time.monotonic):
         self.delay = delay
@@ -51,7 +55,7 @@ class Fetcher:
                 method, url, headers={"User-Agent": USER_AGENT, **kwargs.pop("headers", {})},
                 timeout=TIMEOUT, **kwargs)
         except requests.RequestException as error:
-            raise SourceError(f"Couldn't reach {urlsplit(url).netloc}: {type(error).__name__}") from error
+            raise Unreachable(f"Couldn't reach {urlsplit(url).netloc}: {type(error).__name__}") from error
         size = response.headers.get("Content-Length")
         if (size and size.isdigit() and int(size) > MAX_BYTES) or len(response.content) > MAX_BYTES:
             raise SourceError(f"{urlsplit(url).netloc} sent more than {MAX_BYTES // 1_000_000} MB")
@@ -73,10 +77,12 @@ class Fetcher:
             self._robots[origin] = rules
         return self._robots[origin]
 
-    def get(self, url: str, *, method: str = "GET", check_robots: bool = True, **kwargs):
+    def get(self, url: str, *, method: str = "GET", check_robots: bool = True, any_status: bool = False, **kwargs):
         """
         Fetch url and return the response, or raise SourceError. check_robots is
         False only for documented APIs used with the provider's permission.
+        any_status returns the response whatever its status, for callers that
+        want to know whether a page is there.
         """
         origin = self._origin(url)
         crawl_delay = None
@@ -88,6 +94,8 @@ class Fetcher:
                 crawl_delay = rules.crawl_delay(USER_AGENT)
         self._wait_for(origin, float(crawl_delay) if crawl_delay else None)
         response = self._request(method, url, **kwargs)
+        if any_status:
+            return response
         if response.status_code in (401, 403):
             raise SourceError(f"{urlsplit(url).netloc} refused the request ({response.status_code})")
         if response.status_code == 404:

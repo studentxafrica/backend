@@ -88,6 +88,9 @@ class CollectedAdvert(BaseModel, db.Model):
     page_read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Successful readings of its source in a row that didn't have it. At
+    # GONE_AFTER (app/jobs/collect/__init__.py) the advert counts as taken down.
+    missed_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class JobAiRun(BaseModel, db.Model):

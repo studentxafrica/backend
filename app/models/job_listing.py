@@ -7,7 +7,7 @@ only once an administrator has approved it. See app/jobs/service.py.
 """
 from datetime import date, datetime
 
-from sqlalchemy import (JSON, Boolean, Date, DateTime, String, Text,
+from sqlalchemy import (JSON, Boolean, Date, DateTime, Integer, String, Text,
                         UniqueConstraint, false)
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -60,3 +60,18 @@ class JobListing(BaseModel, db.Model):
     rejection_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     closed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Why it closed, when it closed by itself (closed_by "automatic"): its deadline
+    # passed, or the employer took the advert down. See app/jobs/collect/upkeep.py.
+    closed_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # When and why a live listing went back for review by itself (its apply link
+    # stopped working, say). Cleared once a reviewer decides on it.
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    return_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+    # The daily check of a live listing's apply link: the day (in Kenya) it was
+    # last checked, how many of those checks in a row it failed, the day the
+    # failures began, and what went wrong.
+    link_checked_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    link_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    link_failing_since: Mapped[date | None] = mapped_column(Date, nullable=True)
+    link_problem: Mapped[str | None] = mapped_column(String(200), nullable=True)

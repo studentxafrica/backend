@@ -70,6 +70,13 @@ def _for_admin(listing: JobListing) -> dict:
         "rejectionReason": listing.rejection_reason,
         "closedAt": _iso(listing.closed_at),
         "closedBy": listing.closed_by,
+        "closedReason": listing.closed_reason,
+        "returnedAt": _iso(listing.returned_at),
+        "returnReason": listing.return_reason,
+        # Set while the daily check finds the apply link not working.
+        "applyLinkProblem": ({"since": listing.link_failing_since.isoformat(), "problem": listing.link_problem,
+                              "days": listing.link_failures}
+                             if listing.link_failures and listing.link_failing_since else None),
         "asksForPayment": listing.asks_for_payment,
         "draftedAutomatically": listing.drafted_by is not None,
     }

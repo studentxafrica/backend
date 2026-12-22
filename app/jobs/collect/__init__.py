@@ -9,9 +9,13 @@ compared with what was collected before. New adverts that pass a keyword
 check wait for the AI check (app/jobs/collect/check.py), which drops the
 unsuitable ones and lists the rest for review with a drafted summary; without
 the AI service set up, they are listed for review straight away. Changed
-adverts fill in what their listing still lacks. Each source is read on its
-own, so one that fails doesn't stop the others, and its failures are recorded
-for administrators to see.
+adverts fill in what their listing still lacks. An advert that two readings
+in a row no longer have counts as taken down: its listing closes, or is
+rejected if it was still waiting for review. Each source is read on its own,
+so one that fails doesn't stop the others, and its failures are recorded for
+administrators to see.
+
+After the sources, the daily run tidies up the live listings: see upkeep.py.
 """
 from __future__ import annotations
 
@@ -27,7 +31,7 @@ from app import db
 from app.jobs import service
 from app.jobs.collect.fetch import Blocked, Fetcher, SourceError
 from app.jobs.collect.readers import READERS, Advert
-from app.jobs.service import DuplicateListing, JobError, advert_key, today, utcnow
+from app.jobs.service import AUTOMATIC, DuplicateListing, JobError, advert_key, today, utcnow
 from app.models.job_listing import JOB_STATUS, JobListing
 from app.models.job_source import ADVERT_OUTCOMES, SOURCE_STATUS, CollectedAdvert, JobSource
 
@@ -41,6 +45,14 @@ KENYA = re.compile(
     r"\b(kenya|kenyan|nairobi|mombasa|kisumu|nakuru|eldoret|thika|machakos|kakamega|nyeri|meru|"
     r"garissa|kitale|malindi|naivasha|kericho|kiambu|kilifi|lodwar|kakuma|dadaab|turkana|marsabit|isiolo)\b", re.I)
 ANYWHERE = re.compile(r"\b(africa|anywhere|worldwide|global|emea)\b", re.I)
+
+# Successful readings in a row without an advert before it counts as taken
+# down. Two, so a page that leaves something out once doesn't close it.
+GONE_AFTER = 2
+TAKEN_DOWN = "The employer took the advert down."
+TAKEN_DOWN_BEFORE_REVIEW = "The employer took the advert down before it was reviewed."
+TAKEN_DOWN_BEFORE_CHECK = "Taken down before it was checked"
+BACK_AGAIN = "The advert is back on the employer's site after being taken down. Check it's still open."
 
 
 def unsuitable(advert: Advert, source: JobSource) -> str | None:
@@ -126,6 +138,33 @@ def _fill_in(listing: JobListing, advert: Advert) -> None:
         listing.remote = True
 
 
+def _gone(record: CollectedAdvert) -> None:
+    """The advert has been taken down: its listing closes, or is rejected if nobody had reviewed it yet."""
+    if record.outcome == ADVERT_OUTCOMES["WAITING"]:
+        # Not worth checking. An answer to a batch it's in is ignored without the batch id.
+        record.outcome, record.drop_reason, record.check_batch_id = (
+            ADVERT_OUTCOMES["DROPPED"], TAKEN_DOWN_BEFORE_CHECK, None)
+        return
+    listing = db.session.get(JobListing, record.listing_id) if record.listing_id else None
+    if listing and listing.status == JOB_STATUS["LIVE"]:
+        service.close(listing.id, AUTOMATIC, reason=TAKEN_DOWN)
+        log.info("Closed %s (%s): the advert was taken down", listing.id, listing.title)
+    elif listing and listing.status == JOB_STATUS["PENDING"]:
+        service.reject(listing.id, TAKEN_DOWN_BEFORE_REVIEW, AUTOMATIC)
+
+
+def _back_again(record: CollectedAdvert) -> None:
+    """A taken-down advert is back: a listing ended because it had gone goes back for review."""
+    listing = db.session.get(JobListing, record.listing_id) if record.listing_id else None
+    ended_here = listing is not None and (
+        (listing.status == JOB_STATUS["CLOSED"] and listing.closed_by == AUTOMATIC
+         and listing.closed_reason == TAKEN_DOWN)
+        or (listing.status == JOB_STATUS["REJECTED"] and listing.rejected_by == AUTOMATIC
+            and listing.rejection_reason == TAKEN_DOWN_BEFORE_REVIEW))
+    if ended_here:
+        service.reopen(listing.id, reason=BACK_AGAIN)
+
+
 def _handle(advert: Advert, source: JobSource) -> bool:
     """Record one advert. Returns True if it was new or changed and passed on."""
     try:
@@ -136,7 +175,15 @@ def _handle(advert: Advert, source: JobSource) -> bool:
     record = db.session.query(CollectedAdvert).filter_by(advert_key=key).one_or_none()
     now = utcnow()
 
-    if record and record.fingerprint == fingerprint:
+    if record and record.missed_runs:
+        if record.missed_runs >= GONE_AFTER:
+            record_id = record.id
+            _back_again(record)
+            record = db.session.get(CollectedAdvert, record_id)  # reopening commits
+        record.missed_runs = 0
+
+    # Dropped as taken down, it's checked again like a new advert.
+    if record and record.fingerprint == fingerprint and record.drop_reason != TAKEN_DOWN_BEFORE_CHECK:
         record.last_seen_at = now
         return False
 
@@ -168,6 +215,7 @@ def _handle(advert: Advert, source: JobSource) -> bool:
         record.changed_at = now
     record.title = _clip(advert.title, 200) or "(no title)"
     record.fingerprint, record.last_seen_at, record.description = fingerprint, now, advert.description
+    record.missed_runs = 0
     record.outcome, record.listing_id, record.drop_reason = outcome, listing_id, reason
     record.details = details
     if outcome == ADVERT_OUTCOMES["WAITING"]:
@@ -176,11 +224,48 @@ def _handle(advert: Advert, source: JobSource) -> bool:
     return passed_on
 
 
+def _notice_missing(source: JobSource, keys: set[str]) -> int:
+    """
+    Count a reading that didn't have some of the source's adverts, and act
+    on those it has now missed GONE_AFTER times in a row. Returns how many
+    adverts that was.
+    """
+    missing = db.session.query(CollectedAdvert.id).filter(
+        CollectedAdvert.source_id == source.id, CollectedAdvert.missed_runs < GONE_AFTER,
+        CollectedAdvert.advert_key.notin_(keys)).all()
+    gone = 0
+    for (record_id,) in missing:
+        record = db.session.get(CollectedAdvert, record_id)
+        record.missed_runs += 1
+        db.session.commit()
+        if record.missed_runs == GONE_AFTER:
+            try:
+                _gone(record)
+                db.session.commit()
+                gone += 1
+            except JobError:
+                # Someone decided on the listing at the same moment; theirs stands.
+                db.session.rollback()
+    return gone
+
+
+def _trusted(source: JobSource, adverts) -> bool:
+    """
+    Whether a reading shows everything the source has, so an advert missing
+    from it may have been taken down. Not when the source sent only some, nor
+    when a careers page had none at all: more likely the page changed.
+    """
+    if not getattr(adverts, "complete", True):
+        return False
+    return bool(adverts) or source.kind != "careers_page"
+
+
 @dataclass
 class Result:
     source: str
     found: int = 0
     passed_on: int = 0
+    taken_down: int = 0
     error: str | None = None
 
 
@@ -201,11 +286,15 @@ def collect_source(source: JobSource, fetch: Fetcher) -> Result:
         result.error = message
         return result
 
-    seen = set()
+    seen, keys = set(), set()
     for advert in adverts:
         if advert.url in seen:
             continue
         seen.add(advert.url)
+        try:
+            keys.add(advert_key(advert.url))
+        except JobError:
+            pass
         try:
             passed_on = _handle(advert, source)
             db.session.commit()
@@ -215,6 +304,9 @@ def collect_source(source: JobSource, fetch: Fetcher) -> Result:
             db.session.rollback()
     result.found = len(seen)
     source = db.session.get(JobSource, source.id)
+    if _trusted(source, adverts):
+        result.taken_down = _notice_missing(source, keys)
+        source = db.session.get(JobSource, source.id)
     source.last_success_at, source.failures, source.last_error = utcnow(), 0, None
     source.last_found, source.last_new = result.found, result.passed_on
     db.session.commit()

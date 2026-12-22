@@ -148,7 +148,7 @@ def test_the_collect_command_reports_each_source(app, client, as_admin, add, mon
     web = FakeWeb({"https://boards-api.greenhouse.io/robots.txt": (404, ""),
                    GH: (200, {"jobs": [{"title": "Intern", "absolute_url": "https://boards.greenhouse.io/acme/jobs/1",
                                         "location": {"name": "Nairobi"}}]})})
-    monkeypatch.setattr("app.jobs.collect.Fetcher", lambda: Fetcher(delay=0, session=web, sleep=lambda s: None))
+    monkeypatch.setattr("app.jobs.cli.Fetcher", lambda: Fetcher(delay=0, session=web, sleep=lambda s: None))
     add()
     add(name="Gone", address="gone")
     result = app.test_cli_runner().invoke(args=["jobs", "collect"])
