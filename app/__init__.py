@@ -1,6 +1,7 @@
+import config as _settings  # noqa: F401  Reads the checkout's .env before anything below reads the environment.
+
 from flask_limiter.util import get_remote_address
 from flask_limiter import Limiter
-import logging
 import os
 
 from flask import Flask
@@ -43,10 +44,6 @@ limiter = Limiter(
     storage_uri=_get_redis_storage_uri(),
     strategy='fixed-window',
 )
-
-# Global variable for file handler
-file_handler: logging.FileHandler | None = None
-
 
 def read_revision() -> str:
     """
@@ -128,26 +125,36 @@ def trust_proxy_headers(app) -> None:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxies, x_proto=proxies)
 
 
-def create_app(config_name='default'):
+def create_app(config_name: str | None = None):
     """
-    Create and configure the Flask application.
+    Create and configure the Flask application, for the environment named, or
+    APP_ENV's when none is (see config.environment_name).
     """
+    from config import check_settings, config, environment_name
+    from app.logs import configure_logging
+
+    environment = environment_name(config_name)
     app = Flask(__name__)
+    app.config.from_object(config[environment])
+    config[environment].init_app(app)
     app.config["REVISION"] = read_revision()
     app.config["VERSION"] = read_version()
+    configure_logging(app)
+    if not config_name and not os.environ.get("APP_ENV") and os.environ.get("FLASK_ENV"):
+        app.logger.warning("The environment comes from FLASK_ENV, which is being retired. "
+                           "Set APP_ENV=%s in .env instead.", environment)
 
     @app.get("/healthz")
     def health_check():
-        """Report that the application is running, and which release and commit."""
-        return {"status": "ok", "version": app.config["VERSION"], "revision": app.config["REVISION"]}, 200
-
-    from config import config
-    app.config.from_object(config[config_name])
-    config[config_name].init_app(app)
-    trust_proxy_headers(app)
+        """Report that the application is running: its environment, release and commit."""
+        return {"status": "ok", "environment": app.config["ENVIRONMENT"],
+                "version": app.config["VERSION"], "revision": app.config["REVISION"]}, 200
 
     from app.security import check_signing_secrets, is_access_token_revoked
     check_signing_secrets(app.config)
+    for warning in check_settings(app):
+        app.logger.warning(warning)
+    trust_proxy_headers(app)
 
     db.init_app(app)
     migrate.init_app(app, db)
@@ -170,49 +177,16 @@ def create_app(config_name='default'):
         }}
     )
 
-    # Logging configuration
-    global file_handler
-    file_handler = logging.FileHandler(
-        app.config.get('LOG_FILE', 'app.log'),
-        mode=app.config.get('LOG_FILE_MODE', 'a')
-    )
-
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        handlers=[
-            logging.StreamHandler(),
-            file_handler
-        ],
-    )
-
-    with app.app_context():
-        app.logger.info(
-            f"Logging file set to {app.config.get('LOG_FILE', 'app.log')} in '{app.config.get('LOG_FILE_MODE', 'a')}' mode.")
-
     # Celery configuration
     from app.celery_app import init_celery
     init_celery(app)
 
-    # Cloudinary configuration
-    CLOUDINARY_CLOUD_NAME = os.environ.get('CLOUDINARY_CLOUD_NAME')
-    if not CLOUDINARY_CLOUD_NAME:
-        CLOUDINARY_CLOUD_NAME = input(
-            "Enter your Cloudinary cloud name: ").rstrip()
-        os.environ['CLOUDINARY_CLOUD_NAME'] = CLOUDINARY_CLOUD_NAME
-    CLOUDINARY_API_KEY = os.environ.get('CLOUDINARY_API_KEY')
-    if not CLOUDINARY_API_KEY:
-        CLOUDINARY_API_KEY = input("Enter your Cloudinary API key: ").rstrip()
-        os.environ['CLOUDINARY_API_KEY'] = CLOUDINARY_API_KEY
-    CLOUDINARY_API_SECRET = os.environ.get('CLOUDINARY_API_SECRET')
-    if not CLOUDINARY_API_SECRET:
-        CLOUDINARY_API_SECRET = input(
-            "Enter your Cloudinary API secret: ").rstrip()
-        os.environ['CLOUDINARY_API_SECRET'] = CLOUDINARY_API_SECRET
+    # Media uploads. Staging and production refuse to start without these
+    # (config.check_settings); elsewhere uploads fail until they are set.
     cloudinary.config(
-        cloud_name=CLOUDINARY_CLOUD_NAME,
-        api_key=CLOUDINARY_API_KEY,
-        api_secret=CLOUDINARY_API_SECRET,
+        cloud_name=app.config.get("CLOUDINARY_CLOUD_NAME"),
+        api_key=app.config.get("CLOUDINARY_API_KEY"),
+        api_secret=app.config.get("CLOUDINARY_API_SECRET"),
         secure=True,
     )
 

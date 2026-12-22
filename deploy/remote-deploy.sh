@@ -8,8 +8,12 @@
 # Production is the default. Staging runs as its own user and service:
 #
 #   ssh studentx-staging@<host> \
-#     'BRANCH=staging SERVICE=studentx-backend-staging HEALTH_URL=http://127.0.0.1:6061/healthz bash -s -- <commit>' \
+#     'BRANCH=staging SERVICE=studentx-backend-staging EXPECTED_ENV=staging HEALTH_URL=http://127.0.0.1:6061/healthz bash -s -- <commit>' \
 #     < deploy/remote-deploy.sh
+#
+# EXPECTED_ENV is the environment the checkout's .env must select (APP_ENV);
+# the deploy stops, leaving the service untouched, if the new code starts in
+# any other.
 #
 # Fast-forwards the checkout, installs changed requirements, checks the new
 # code can start, applies any new database migrations, reloads gunicorn
@@ -26,6 +30,7 @@ SERVICE="${SERVICE:-studentx-backend}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:6060/healthz}"
 VERSION="${VERSION:-}"
 BRANCH="${BRANCH:-master}"
+EXPECTED_ENV="${EXPECTED_ENV:-production}"
 # Each app user on the server gets its own logs.
 LOG_PREFIX="${TMPDIR:-/tmp}/studentx-deploy-$(id -un)"
 
@@ -128,9 +133,14 @@ record_revision "$TARGET"
 record_version "$VERSION"
 install_requirements "$PREVIOUS" "$TARGET"
 
-# 3. Check the new code starts (settings, imports) before touching the
-#    running service.
-if ! FLASK_ENV=production .venv/bin/python -c 'import wsgi' </dev/null >"$LOG_PREFIX-check.log" 2>&1; then
+# 3. Check the new code starts (settings, imports), in the right environment,
+#    before touching the running service.
+if ! .venv/bin/python -c '
+import sys, wsgi
+running = wsgi.app.config["ENVIRONMENT"]
+if running != sys.argv[1]:
+    sys.exit(f"This checkout starts as {running}, not {sys.argv[1]}. Set APP_ENV={sys.argv[1]} in its .env.")
+' "$EXPECTED_ENV" </dev/null >"$LOG_PREFIX-check.log" 2>&1; then
   tail -20 "$LOG_PREFIX-check.log"
   git reset --quiet --hard "$PREVIOUS"
   record_revision "$PREVIOUS"
@@ -145,7 +155,7 @@ fi
 #     put back and the service keeps running the previous commit.
 if ! git diff --quiet "$PREVIOUS" "$TARGET" -- migrations/versions; then
   log "New database migrations; applying"
-  if ! FLASK_ENV=production .venv/bin/alembic upgrade head </dev/null >"$LOG_PREFIX-migrate.log" 2>&1; then
+  if ! .venv/bin/alembic upgrade head </dev/null >"$LOG_PREFIX-migrate.log" 2>&1; then
     tail -20 "$LOG_PREFIX-migrate.log"
     git reset --quiet --hard "$PREVIOUS"
     record_revision "$PREVIOUS"
@@ -153,7 +163,7 @@ if ! git diff --quiet "$PREVIOUS" "$TARGET" -- migrations/versions; then
     install_requirements "$TARGET" "$PREVIOUS"
     fail "A database migration failed (output above). The code was not changed; check .venv/bin/alembic current before deploying again."
   fi
-  log "Database now at $(FLASK_ENV=production .venv/bin/alembic current </dev/null 2>/dev/null | tail -1)"
+  log "Database now at $(.venv/bin/alembic current </dev/null 2>/dev/null | tail -1)"
 fi
 
 # 4. Reload and confirm.

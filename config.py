@@ -1,24 +1,58 @@
+"""
+Settings for each environment the API runs in.
+
+APP_ENV picks the environment: development (the default), test, staging or
+production. Each checkout keeps its settings, APP_ENV included, in a .env file
+next to this one (see .env.example); a value already in the process
+environment wins over the file. Staging and production refuse to start while
+a setting they need is missing (check_settings), and say which.
+"""
 import os
+from urllib.parse import urlsplit
+
 import dotenv
+from sqlalchemy.engine import URL
 
 basedir = os.path.abspath(os.path.dirname(__file__))
 dotenv.load_dotenv(os.path.join(basedir, ".env"))
 
-env_file = {
-    'default': os.path.join(basedir, '.env'),
-    'development': os.path.join(basedir, '.env.dev'),
-    'production': os.path.join(basedir, '.env'),
-    'testing': os.path.join(basedir, '.env.test')
-}
+ENVIRONMENTS = ("development", "test", "staging", "production")
+# Other names people use for the same environments.
+_ENVIRONMENT_ALIASES = {"default": "development", "dev": "development", "testing": "test", "prod": "production"}
 
 
-def save_config_from_input(display_text, config_name):
+def environment_name(name: str | None = None) -> str:
     """
-    Save a configuration setting to the .env file.
+    The environment to run in: the name given, else APP_ENV, else FLASK_ENV
+    (which older service files set), else development.
     """
-    value = input(display_text).rstrip()
-    os.environ[config_name] = value
-    return value
+    raw = name or os.environ.get("APP_ENV") or os.environ.get("FLASK_ENV") or "development"
+    resolved = _ENVIRONMENT_ALIASES.get(raw.strip().lower(), raw.strip().lower())
+    if resolved not in ENVIRONMENTS:
+        raise RuntimeError(f"APP_ENV is {raw!r}; it must be one of: {', '.join(ENVIRONMENTS)}.")
+    return resolved
+
+
+def database_uri(local_defaults: bool = False) -> str | None:
+    """
+    DATABASE_URL, or one built from DB_HOST, DB_PORT, DB_USER, DB_PASSWORD and
+    DB_NAME. With local_defaults, missing parts fall back to a local
+    development database; otherwise a missing part means no address.
+    """
+    url = os.environ.get("DATABASE_URL") or os.environ.get("DEV_DATABASE_URL")
+    if url:
+        return url
+    defaults = {"DB_HOST": "localhost", "DB_PORT": "3306", "DB_USER": "studentx_dev_user",
+                "DB_PASSWORD": "studentx_dev_password", "DB_NAME": "studentx_dev"} if local_defaults else {}
+    parts = {name: os.environ.get(name) or defaults.get(name) for name in
+             ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME")}
+    if not parts["DB_PORT"]:
+        parts["DB_PORT"] = "3306"
+    if not all(parts.values()):
+        return None
+    return URL.create("mysql+pymysql", username=parts["DB_USER"], password=parts["DB_PASSWORD"],
+                      host=parts["DB_HOST"], port=int(parts["DB_PORT"]), database=parts["DB_NAME"],
+                      ).render_as_string(hide_password=False)
 
 
 class Config:
@@ -27,6 +61,11 @@ class Config:
     """
     # Application configuration
     APP_NAME = "StudentX"
+    # Set by each environment below; see environment_name().
+    ENVIRONMENT = None
+    DEBUG = False
+    # Settings an environment refuses to start without (see check_settings).
+    REQUIRED_SETTINGS = ()
     # Signing secrets. Read from the environment only; the app refuses to
     # start without them (see app.security.check_signing_secrets).
     SECRET_KEY = os.environ.get("SECRET_KEY")
@@ -84,20 +123,19 @@ class Config:
         "ADMINISTRATOR_MAIL", "info@studentx.co.ke"
     )
 
-    # Database configuration
-    DB_HOST = os.environ.get('DB_HOST') or save_config_from_input(
-        f"Enter your database host (default: localhost): ", 'DB_HOST') or "localhost"
-    # Default values for database credentials
-    DB_USER = os.environ.get('DB_USER') or save_config_from_input(
-        f"Enter your database user (default: {APP_NAME.lower()}_dev_user): ", 'DB_USER') or f"{APP_NAME.lower()}_dev_user"
-    # Default values for database password
-    DB_PASSWORD = os.environ.get('DB_PASSWORD') or save_config_from_input(
-        f"Enter your database password (default: {APP_NAME.lower()}_dev_password): ", 'DB_PASSWORD') or f"{APP_NAME.lower()}_dev_password"
-    DB_NAME = os.environ.get('DB_NAME') or save_config_from_input(
-        f"Enter your database name (default: {APP_NAME.lower()}_dev): ", 'DB_NAME') or f"{APP_NAME.lower()}_dev"
-    # Default port for MySQL
-    DB_PORT = os.environ.get('DB_PORT') or save_config_from_input(
-        f"Enter your database port (default: 3306): ", 'DB_PORT') or "3306"
+    # The database: DATABASE_URL, or DB_HOST, DB_PORT, DB_USER, DB_PASSWORD
+    # and DB_NAME (see database_uri). Read when the app starts.
+    SQLALCHEMY_DATABASE_URI = None
+
+    # Media uploads (cloudinary.com)
+    CLOUDINARY_CLOUD_NAME = os.environ.get("CLOUDINARY_CLOUD_NAME")
+    CLOUDINARY_API_KEY = os.environ.get("CLOUDINARY_API_KEY")
+    CLOUDINARY_API_SECRET = os.environ.get("CLOUDINARY_API_SECRET")
+
+    # Logs go to standard error, which systemd keeps in the journal. LOG_FILE
+    # also writes them to that file (rotate it with logrotate). See app/logs.py.
+    LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
+    LOG_FILE = os.environ.get("LOG_FILE")
 
     # SQLAlchemy engine options
     SQLALCHEMY_ENGINE_OPTIONS = {
@@ -143,70 +181,46 @@ class Config:
 
 
 class DevelopmentConfig(Config):
-    """
-    Development configuration class.
-    Inherits from Config and can override specific settings for development.
-    """
+    """A developer's machine: debug on, and a local database if none is set."""
+    ENVIRONMENT = "development"
     DEBUG = True
-    SQLALCHEMY_DATABASE_URI = os.environ.get('DEV_DATABASE_URL') or \
-        f"mysql+pymysql://{Config.DB_USER}:{Config.DB_PASSWORD}@{Config.DB_HOST}:{Config.DB_PORT}/{Config.DB_NAME}"
-    SQLALCHEMY_ECHO = False  # Enable SQL query logging for debugging
-    LOG_FILE = 'app_dev.log'
-    LOG_FILE_MODE = 'w'
+    SQLALCHEMY_ECHO = False  # True logs every SQL statement
 
     @staticmethod
     def init_app(app):
-        print("Initializing DevelopmentConfig...")
-        if os.path.exists(env_file['development']):
-            app.logger.info(
-                f"Loading environment variables from {os.path.basename(env_file['development'])}.")
-            dotenv.load_dotenv(env_file['development'])
-        elif os.path.exists(env_file['default']):
-            app.logger.warning(
-                f"Development env file not found: {os.path.basename(env_file['development'])}. Defaulting to {os.path.basename(env_file['default'])}.")
-            dotenv.load_dotenv(env_file['default'])
-        else:
-            app.logger.warning("No env file found. Using default settings.")
-            dotenv.load_dotenv(env_file['default'])
+        app.config["SQLALCHEMY_DATABASE_URI"] = database_uri(local_defaults=True)
 
 
 class ProductionConfig(Config):
-    """
-    Production configuration class.
-    Inherits from Config and can override specific settings for production.
-    """
+    """The live service at api.studentx.co.ke."""
+    ENVIRONMENT = "production"
     DEBUG = False
-    # Also used by staging; staging is told apart by MAILTRAP_SANDBOX_INBOX_ID.
-    IS_PRODUCTION_CONFIG = True
     # Production runs behind one nginx proxy.
     TRUSTED_PROXIES = int(os.environ.get("TRUSTED_PROXIES", "1"))
-    SQLALCHEMY_DATABASE_URI = os.environ.get('DEV_DATABASE_URL') or \
-        f"mysql+pymysql://{Config.DB_USER}:{Config.DB_PASSWORD}@{Config.DB_HOST}:{Config.DB_PORT}/{Config.DB_NAME}"
-    SQLALCHEMY_ECHO = False  # Disable SQL query logging in production
-    LOG_FILE = 'app_prod.log'
-    LOG_FILE_MODE = 'a'  # Append to log file in production
+    SQLALCHEMY_ECHO = False
+    # Settings it refuses to start without (besides the database and the
+    # signing secrets, which are checked on their own).
+    REQUIRED_SETTINGS = ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET")
 
     @staticmethod
     def init_app(app):
-        print("Initializing ProductionConfig...")
-        if os.path.exists(env_file['production']):
-            app.logger.info(
-                f"Loading environment variables from {os.path.basename(env_file['production'])}.")
-            dotenv.load_dotenv(env_file['production'])
-        elif os.path.exists(env_file['default']):
-            app.logger.warning(
-                f"Production env file not found: {os.path.basename(env_file['production'])}. Defaulting to {os.path.basename(env_file['default'])}.")
-            dotenv.load_dotenv(env_file['default'])
-        else:
-            app.logger.warning("No env file found. Using default settings.")
-            dotenv.load_dotenv(env_file['default'])
+        app.config["SQLALCHEMY_DATABASE_URI"] = database_uri()
+
+
+class StagingConfig(ProductionConfig):
+    """
+    The staging service at staging.api.studentx.co.ke: production's settings,
+    with every email going to the Mailtrap test inbox and its own addresses,
+    so nothing it does reaches real people or links to the live sites.
+    """
+    ENVIRONMENT = "staging"
+    REQUIRED_SETTINGS = ProductionConfig.REQUIRED_SETTINGS + (
+        "MAILTRAP_SANDBOX_INBOX_ID", "FRONTEND_URL", "FRONTEND_BASE_URL", "BACKEND_URL")
 
 
 class TestingConfig(Config):
-    """
-    Testing configuration class.
-    Inherits from Config and can override specific settings for testing.
-    """
+    """The test suite: a throwaway database, and no outside services."""
+    ENVIRONMENT = "test"
     # Tests never reach Brevo unless a test points it at a stand-in
     BREVO_API_KEY = None
     BREVO_LIST_ID = None
@@ -220,47 +234,55 @@ class TestingConfig(Config):
     JWT_SECRET_KEY = "test-jwt-secret-key-not-used-outside-the-test-suite"
     SECURITY_PASSWORD_SALT = "test-password-salt-not-used-outside-the-test-suite"
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    SQLALCHEMY_DATABASE_URI = os.environ.get(
-        "TEST_DATABASE_URL",
-        f"sqlite:///{os.path.join(basedir, 'tests', '.pytest', 'studentx_test.sqlite')}"
-    )
     SQLALCHEMY_ENGINE_OPTIONS = {
         'pool_pre_ping': True
     }
     WTF_CSRF_ENABLED = False  # Disable CSRF protection for testing
-    LOG_FILE = 'app_test.log'
-    LOG_FILE_MODE = 'w'  # Write to log file in testing mode
     RATELIMIT_ENABLED = False
-
-    def __init__(self):
-        super().__init__()
+    # Placeholders, so nothing reaches a real Cloudinary account.
+    CLOUDINARY_CLOUD_NAME = "test-cloud"
+    CLOUDINARY_API_KEY = "test-key"
+    CLOUDINARY_API_SECRET = "test-secret"
+    LOG_FILE = None
 
     @staticmethod
     def init_app(app):
-        """
-        Initialize the application with testing-specific settings.
-        """
-        test_db_url = os.environ.get("TEST_DATABASE_URL")
-        if test_db_url:
-            app.config['SQLALCHEMY_DATABASE_URI'] = test_db_url
-
-        print("Initializing TestingConfig...")
-        if os.path.exists(env_file['testing']):
-            app.logger.info(
-                f"Loading environment variables from {os.path.basename(env_file['testing'])}.")
-            dotenv.load_dotenv(env_file['testing'])
-        elif os.path.exists(env_file['default']):
-            app.logger.warning(
-                f"Testing env file not found: {os.path.basename(env_file['testing'])}. Defaulting to {os.path.basename(env_file['default'])}.")
-            dotenv.load_dotenv(env_file['default'])
-        else:
-            app.logger.warning("No env file found. Using default settings.")
-            dotenv.load_dotenv(env_file['default'])
+        app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get(
+            "TEST_DATABASE_URL", f"sqlite:///{os.path.join(basedir, 'tests', '.pytest', 'studentx_test.sqlite')}")
 
 
 config = {
-    'default': DevelopmentConfig,
-    'development': DevelopmentConfig,
-    'production': ProductionConfig,
-    'testing': TestingConfig
+    "development": DevelopmentConfig,
+    "test": TestingConfig,
+    "staging": StagingConfig,
+    "production": ProductionConfig,
 }
+
+
+def check_settings(app) -> list[str]:
+    """
+    Refuse to start staging or production while a setting it needs is missing,
+    naming each one (never its value). Returns warnings about settings that
+    are present but look wrong for the environment, for the caller to log.
+    """
+    environment = app.config["ENVIRONMENT"]
+    if environment not in ("staging", "production"):
+        return []
+    missing = [name for name in app.config.get("REQUIRED_SETTINGS", ()) if not os.environ.get(name)]
+    if not app.config.get("SQLALCHEMY_DATABASE_URI"):
+        missing.append("DATABASE_URL (or DB_HOST, DB_USER, DB_PASSWORD and DB_NAME)")
+    if missing:
+        raise RuntimeError(f"{environment.capitalize()} can't start without these settings: {', '.join(missing)}. "
+                           f"Set them in {os.path.join(basedir, '.env')}.")
+
+    warnings = []
+    if environment == "staging" and app.config.get("BREVO_API_KEY"):
+        warnings.append("BREVO_API_KEY is set on staging, so it can reach the real members list. Remove it.")
+    if environment == "staging":
+        for name in ("FRONTEND_URL", "FRONTEND_BASE_URL", "BACKEND_URL"):
+            host = urlsplit(app.config.get(name) or os.environ.get(name) or "").hostname or ""
+            if host in ("studentx.co.ke", "api.studentx.co.ke"):
+                warnings.append(f"{name} points at the live site ({host}) on staging.")
+    if environment == "production" and app.config.get("MAILTRAP_SANDBOX_INBOX_ID"):
+        warnings.append("MAILTRAP_SANDBOX_INBOX_ID is set on production, so every email goes to a test inbox.")
+    return warnings

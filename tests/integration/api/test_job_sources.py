@@ -136,12 +136,11 @@ def test_sample_sources_can_be_added_outside_production(app, db_session):
 
 
 def test_sample_sources_are_refused_in_production_but_allowed_on_staging(app, db_session, monkeypatch):
-    monkeypatch.setitem(app.config, "IS_PRODUCTION_CONFIG", True)
-    monkeypatch.setitem(app.config, "MAILTRAP_SANDBOX_INBOX_ID", None)
+    monkeypatch.setitem(app.config, "ENVIRONMENT", "production")
     result = app.test_cli_runner().invoke(args=["jobs", "add-sample-sources"])
-    assert result.exit_code != 0 and "This looks like production" in result.output
+    assert result.exit_code != 0 and "This is production" in result.output
 
-    monkeypatch.setitem(app.config, "MAILTRAP_SANDBOX_INBOX_ID", "12345")
+    monkeypatch.setitem(app.config, "ENVIRONMENT", "staging")
     assert app.test_cli_runner().invoke(args=["jobs", "add-sample-sources"]).exit_code == 0
 
 

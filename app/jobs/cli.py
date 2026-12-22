@@ -55,8 +55,7 @@ def sources_command():
 
 
 def _not_production() -> bool:
-    """Development settings, or staging, whose email all goes to the Mailtrap test inbox."""
-    return not current_app.config.get("IS_PRODUCTION_CONFIG") or bool(current_app.config.get("MAILTRAP_SANDBOX_INBOX_ID"))
+    return current_app.config.get("ENVIRONMENT") != "production"
 
 
 @jobs_cli.command("add-sample-sources")
@@ -64,7 +63,7 @@ def add_sample_sources_command():
     """Add a sample of employers to collect from, for development and staging. Refused in production."""
     if not _not_production():
         raise click.ClickException(
-            "This looks like production. The sample employers' terms haven't been checked, "
+            "This is production. The sample employers' terms haven't been checked, "
             "so add production's sources from the reviewed list in the admin portal instead.")
     added = 0
     for sample in SAMPLE_SOURCES:

@@ -1,5 +1,3 @@
-from logging.config import fileConfig
-
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
 
@@ -12,14 +10,11 @@ from app import create_app, db
 # access to the values within the .ini file in use.
 config = context.config
 
-# Interpret the config file for Python logging.
-# This line sets up loggers basically.
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
-
-# Create Flask app and get the database URI
-flask_app = create_app()
-config.set_main_option('sqlalchemy.url', flask_app.config['SQLALCHEMY_DATABASE_URI'])
+# Create Flask app and get the database URI. Creating it also sets up logging
+# (app/logs.py), so alembic.ini's logging sections aren't used.
+flask_app = create_app()  # APP_ENV's environment (see config.py)
+# Escaped, as the option is read with %-interpolation and a password may contain %.
+config.set_main_option('sqlalchemy.url', flask_app.config['SQLALCHEMY_DATABASE_URI'].replace('%', '%%'))
 
 # add your model's MetaData object here
 # for 'autogenerate' support
