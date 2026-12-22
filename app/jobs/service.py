@@ -23,6 +23,10 @@ MAX_COURSES = 50
 # Added to an advert's address to track where a click came from.
 TRACKING_PARAMS = {"gclid", "fbclid", "msclkid", "gh_src", "lever-source"}
 
+# Recorded as who closed or rejected a listing when no person did: the daily
+# run, because the deadline passed or the advert was taken down.
+AUTOMATIC = "automatic"
+
 
 class JobError(Exception):
     """A request that can't be carried out, with what to tell the caller."""
@@ -226,12 +230,24 @@ def edit_listing(listing_id: str, data: dict) -> JobListing:
         existing = _listing_for_advert(values["advert_key"])
         if existing and existing.id != listing.id:
             raise DuplicateListing(existing)
+    if "apply_url" in values and values["apply_url"] != listing.apply_url:
+        _forget_link_checks(listing)
     for column, value in values.items():
         setattr(listing, column, value)
     if listing.status == JOB_STATUS["LIVE"]:
         _require_complete(listing)
     _save(listing)
     return listing
+
+
+def _forget_link_checks(listing: JobListing) -> None:
+    listing.link_checked_on = listing.link_failing_since = listing.link_problem = None
+    listing.link_failures = 0
+
+
+def _decided(listing: JobListing) -> None:
+    """A reviewer has decided on it, so why it came back no longer applies."""
+    listing.returned_at = listing.return_reason = None
 
 
 def _save(listing: JobListing) -> None:
@@ -270,6 +286,9 @@ def approve(listing_id: str, approved_by: str) -> JobListing:
         raise JobError("The deadline has passed")
     listing.status = JOB_STATUS["LIVE"]
     listing.approved_at, listing.approved_by = utcnow(), approved_by
+    _decided(listing)
+    # The reviewer has looked at the apply link, so its checks start afresh.
+    _forget_link_checks(listing)
     listing.save()
     return listing
 
@@ -282,16 +301,18 @@ def reject(listing_id: str, reason, rejected_by: str) -> JobListing:
     listing.status = JOB_STATUS["REJECTED"]
     listing.rejected_at, listing.rejected_by = utcnow(), rejected_by
     listing.rejection_reason = reason
+    _decided(listing)
     listing.save()
     return listing
 
 
-def close(listing_id: str, closed_by: str) -> JobListing:
+def close(listing_id: str, closed_by: str, reason: str | None = None) -> JobListing:
+    """Take a live listing down. reason says why, when it closes by itself (closed_by AUTOMATIC)."""
     listing = _get_to_change(listing_id)
     if listing.status != JOB_STATUS["LIVE"]:
         raise JobError("Only a live listing can be closed", 409)
     listing.status = JOB_STATUS["CLOSED"]
-    listing.closed_at, listing.closed_by = utcnow(), closed_by
+    listing.closed_at, listing.closed_by, listing.closed_reason = utcnow(), closed_by, reason
     # Closing deals with whatever students reported about it.
     from app.models.job_activity import JobListingReport
     db.session.query(JobListingReport).filter_by(listing_id=listing.id, resolved_at=None).update(
@@ -300,10 +321,11 @@ def close(listing_id: str, closed_by: str) -> JobListing:
     return listing
 
 
-def reopen(listing_id: str) -> JobListing:
+def reopen(listing_id: str, reason: str | None = None) -> JobListing:
     """
     Send a rejected or closed listing back for review, with a clean record.
     Its advert can't be added again, so this is the only way to bring it back.
+    reason says why, when it comes back by itself.
     """
     listing = _get_to_change(listing_id)
     if listing.status not in (JOB_STATUS["REJECTED"], JOB_STATUS["CLOSED"]):
@@ -311,7 +333,22 @@ def reopen(listing_id: str) -> JobListing:
     listing.status = JOB_STATUS["PENDING"]
     listing.approved_at = listing.approved_by = None
     listing.rejected_at = listing.rejected_by = listing.rejection_reason = None
-    listing.closed_at = listing.closed_by = None
+    listing.closed_at = listing.closed_by = listing.closed_reason = None
+    listing.returned_at, listing.return_reason = (utcnow(), reason) if reason else (None, None)
+    listing.save()
+    return listing
+
+
+def send_back(listing_id: str, reason: str) -> JobListing:
+    """
+    Take a live listing off the Jobs tab and put it back in the review queue,
+    saying why: something about it needs a person to look again.
+    """
+    listing = _get_to_change(listing_id)
+    if listing.status != JOB_STATUS["LIVE"]:
+        raise JobError("Only a live listing can be sent back for review", 409)
+    listing.status = JOB_STATUS["PENDING"]
+    listing.returned_at, listing.return_reason = utcnow(), reason
     listing.save()
     return listing
 
@@ -330,5 +367,5 @@ def is_open(listing: JobListing) -> bool:
 
 
 def was_published(listing: JobListing) -> bool:
-    """Live or closed, so students may have seen it."""
-    return listing.status in (JOB_STATUS["LIVE"], JOB_STATUS["CLOSED"])
+    """Live or closed, or live before it went back for review, so students may have seen it."""
+    return listing.status in (JOB_STATUS["LIVE"], JOB_STATUS["CLOSED"]) or listing.approved_at is not None

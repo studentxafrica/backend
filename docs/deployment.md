@@ -273,6 +273,32 @@ adverts whose deadline has passed. A changed advert whose listing is still
 waiting for review fills in its deadline and location. One that has been
 decided on is left alone.
 
+**Closing listings that are no longer open.** Students should never be sent
+to a role that has closed. Students stop seeing a listing at midnight
+(Nairobi time) on its deadline, even if the daily run fails. The daily run
+also does the following:
+
+- **Advert taken down.** When two readings of a source in a row no longer
+  have an advert, its listing closes, or is rejected if it was still waiting
+  for review. The admin portal gives the reason. If the advert comes back,
+  the listing goes back to the review queue. ReliefWeb only counts when it
+  sent every matching advert, not just the newest hundred. A careers page
+  that shows no adverts at all doesn't count, since that more often means
+  the page changed.
+- **Deadline passed.** The listing is marked closed, which also deals with
+  any reports about it.
+- **No deadline.** After 30 days live, the listing goes back to the review
+  queue so someone can check it's still open.
+- **Apply link not working.** Each live listing's apply link is checked once
+  a day. If the page isn't found, has been removed, shows an error, or the
+  site can't be reached, the admin portal shows it on the listing. After
+  three days in a row the listing goes back to the review queue. A site that
+  turns automated visitors away, or whose robots rules ask not to be
+  visited, is left alone, as that says nothing about the job.
+
+A listing back in the review queue is off the Jobs tab until it is approved
+again. Students who open its link are told it isn't open.
+
 **Being polite.** Each site's robots rules are followed, and requests to the
 same site are at least 5 seconds apart (longer if its rules ask). Requests
 identify themselves as `StudentXJobs/1.0 (+https://studentx.co.ke/jobs)`.
@@ -338,8 +364,8 @@ with the `studentx-staging` user and paths.
 **By hand**, as the app user from `~/backend`:
 
 ```sh
-.venv/bin/flask --app wsgi jobs collect             # every active source
-.venv/bin/flask --app wsgi jobs collect --source KRA
+.venv/bin/flask --app wsgi jobs collect             # every active source, then the tidy-up above
+.venv/bin/flask --app wsgi jobs collect --source KRA  # just that source, without the tidy-up
 .venv/bin/flask --app wsgi jobs sources             # how each source's last run went
 ```
 

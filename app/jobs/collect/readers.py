@@ -58,6 +58,18 @@ def _link_text(text: str) -> str:
     return re.sub(r"\s+page$", "", text, flags=re.I).strip()
 
 
+class Adverts(list):
+    """
+    What a reader found. complete is False when the source gave only some of
+    its adverts (the newest hundred, say), so one missing from them may still
+    be open.
+    """
+
+    def __init__(self, adverts=(), complete: bool = True):
+        super().__init__(adverts)
+        self.complete = complete
+
+
 @dataclass
 class Advert:
     title: str
@@ -168,8 +180,11 @@ def reliefweb(source, fetch: Fetcher) -> list[Advert]:
     }
     data = fetch.get(f"https://api.reliefweb.int/v2/jobs?appname={quote(appname)}", method="POST",
                      json=body, check_robots=False).json()
-    adverts = []
-    for item in data.get("data") or []:
+    items = data.get("data") or []
+    # Only the newest are sent when there are more than the limit.
+    total = data.get("totalCount")
+    adverts = Adverts(complete=isinstance(total, int) and total <= len(items))
+    for item in items:
         fields = item.get("fields") or {}
         sources = fields.get("source") or []
         cities = [c.get("name") for c in fields.get("city") or [] if c.get("name")]
