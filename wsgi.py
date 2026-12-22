@@ -2,5 +2,5 @@
 from run import app as application
 
 app = application
-app.logger.info("StudentX API starting: %s, %s, commit %s.", app.config["ENVIRONMENT"],
-                app.config["VERSION"] or "no release", app.config["REVISION"][:12])
+app.logger.info("Loaded StudentX API %s, commit %s, in %s.", app.config["VERSION"] or "(no release)",
+                app.config["REVISION"][:12], app.config["ENVIRONMENT"])
