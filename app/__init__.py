@@ -215,6 +215,8 @@ def create_app(config_name: str | None = None):
 
     from app.api.jobs import jobs as jobs_blueprint
     app.register_blueprint(jobs_blueprint, url_prefix='/api/v1/jobs')
+    from app.api.jobs.share import share as share_blueprint
+    app.register_blueprint(share_blueprint, url_prefix='/share')
 
     from app.api.merchants import merchants as merchants_blueprint
     app.register_blueprint(merchants_blueprint, url_prefix='/api/v1/merchants')
