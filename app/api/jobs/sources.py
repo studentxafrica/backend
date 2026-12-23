@@ -1,7 +1,7 @@
 """Admin endpoints for the sources job adverts are collected from."""
-from flask import jsonify
+from flask import jsonify, request
 
-from app.api.jobs.views import _body, _iso, _reviewer, _utc_iso
+from app.api.jobs.views import _body, _iso, _paged, _reviewer, _utc_iso
 from app.jobs import sources as service
 from app.jobs.collect import collect_source
 from app.jobs.collect.fetch import Fetcher
@@ -87,3 +87,38 @@ def admin_run_source(source_id):
                              "takenDown": result.taken_down,
                              "listingsClosed": result.listings_closed, "listingsRejected": result.listings_rejected,
                              "error": result.error}}), 200
+
+
+def _dropped_view(record, source_name) -> dict:
+    reason = record.drop_reason or ""
+    by_ai = reason.startswith(service.AI_CHECK)
+    return {
+        "id": record.id,
+        "title": record.title,
+        "url": record.url,
+        "source": source_name,
+        "droppedBy": "ai" if by_ai else "other",
+        "reason": reason[len(service.AI_CHECK):] if by_ai else reason or None,
+        "foundAt": _utc_iso(record.created_at),
+    }
+
+
+@jobs.get('/admin/dropped-adverts')
+@roles_required('admin')
+def admin_dropped_adverts():
+    """
+    Adverts found unsuitable, newest first, with why. Filter by source (its
+    id) and dropped_by ("ai" or "other"); paged like the listings.
+    """
+    query = service.dropped_adverts(request.args.get('source') or None, request.args.get('dropped_by') or None)
+    rows, pagination = _paged(query)
+    return jsonify({"data": {"adverts": [_dropped_view(record, name) for record, name in rows],
+                             "pagination": pagination}}), 200
+
+
+@jobs.post('/admin/dropped-adverts/<advert_id>/review')
+@roles_required('admin')
+def admin_review_dropped_advert(advert_id):
+    """List a dropped advert for review after all. 409 with existingId if it's already listed."""
+    listing = service.send_for_review(advert_id, _reviewer())
+    return jsonify({"message": "Sent for review", "data": {"listingId": listing.id}}), 201

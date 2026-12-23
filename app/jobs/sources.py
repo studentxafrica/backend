@@ -118,3 +118,70 @@ def health(source: JobSource) -> str:
     if source.failures >= FAILING_AFTER:
         return "failing"
     return "last_failed" if source.failures else "working"
+
+
+# Dropped adverts --------------------------------------------------------------
+
+# What the AI check writes before its reason (app/jobs/collect/check.py).
+AI_CHECK = "AI check: "
+DROPPED_BY = ("ai", "other")
+
+
+def dropped_adverts(source_id: str | None = None, dropped_by: str | None = None):
+    """
+    A query for adverts found unsuitable that are still up, newest first. Ones
+    the employer has taken down are left out, as there is nothing to apply to.
+    """
+    from app.jobs.collect import GONE_AFTER, TAKEN_DOWN_BEFORE_CHECK
+    from app.models.job_source import ADVERT_OUTCOMES, CollectedAdvert
+    if dropped_by is not None and dropped_by not in DROPPED_BY:
+        raise JobError("dropped_by must be ai or other")
+    query = db.session.query(CollectedAdvert, JobSource.name).outerjoin(
+        JobSource, JobSource.id == CollectedAdvert.source_id).filter(
+        CollectedAdvert.outcome == ADVERT_OUTCOMES["DROPPED"],
+        CollectedAdvert.missed_days < GONE_AFTER,
+        (CollectedAdvert.drop_reason.is_(None)) | (CollectedAdvert.drop_reason != TAKEN_DOWN_BEFORE_CHECK))
+    if source_id:
+        query = query.filter(CollectedAdvert.source_id == source_id)
+    if dropped_by == "ai":
+        query = query.filter(CollectedAdvert.drop_reason.like(AI_CHECK + "%"))
+    elif dropped_by == "other":
+        query = query.filter(CollectedAdvert.drop_reason.is_(None) | CollectedAdvert.drop_reason.notlike(AI_CHECK + "%"))
+    return query.order_by(CollectedAdvert.created_at.desc(), CollectedAdvert.id)
+
+
+def send_for_review(advert_id: str, reviewer: str):
+    """
+    List a dropped advert for review after all. Returns the listing. If the
+    advert is already listed, raises DuplicateListing with that listing.
+    """
+    from app.jobs.service import DuplicateListing, add_listing
+    from app.models.job_source import ADVERT_OUTCOMES, CollectedAdvert
+    record = db.session.get(CollectedAdvert, advert_id)
+    if not record:
+        raise JobError("Advert not found", 404)
+    if record.outcome != ADVERT_OUTCOMES["DROPPED"]:
+        raise JobError("Only a dropped advert can be sent for review", 409)
+    source = db.session.get(JobSource, record.source_id) if record.source_id else None
+    # Adverts the AI check dropped keep what was collected; others have only their title and address.
+    details = dict(record.details or {}) or {
+        "employer": source.employer or source.name if source else None,
+        "title": record.title,
+        "applyUrl": record.url,
+        "sourceUrl": record.url,
+        "source": source.name if source else None,
+    }
+    if not details.get("employer") or not details.get("source"):
+        raise JobError("Its source has been removed, so add it as a listing by hand", 409)
+    try:
+        listing = add_listing(details, added_by=reviewer)
+    except DuplicateListing as duplicate:
+        record = db.session.get(CollectedAdvert, advert_id)
+        record.outcome, record.listing_id, record.drop_reason = (
+            ADVERT_OUTCOMES["ALREADY_LISTED"], duplicate.existing_id, None)
+        db.session.commit()
+        raise
+    record = db.session.get(CollectedAdvert, advert_id)  # adding a listing commits
+    record.outcome, record.listing_id, record.drop_reason = ADVERT_OUTCOMES["LISTED"], listing.id, None
+    db.session.commit()
+    return listing

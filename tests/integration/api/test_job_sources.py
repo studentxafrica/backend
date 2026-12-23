@@ -175,3 +175,104 @@ def test_the_collect_command_reports_each_source(app, client, as_admin, add, mon
 
     listing = app.test_cli_runner().invoke(args=["jobs", "sources"])
     assert "Acme [greenhouse] working" in listing.output and "Gone [greenhouse] last failed" in listing.output
+
+
+# Dropped adverts --------------------------------------------------------------
+
+DROPPED = "/api/v1/jobs/admin/dropped-adverts"
+
+
+def _seen(source_id, n, outcome="dropped", reason=None, details=None, missed_days=0):
+    from datetime import timedelta
+    from app import db
+    from app.jobs.service import advert_key, utcnow
+    from app.models import CollectedAdvert
+    url = f"https://boards.greenhouse.io/acme/jobs/{n}"
+    record = CollectedAdvert(advert_key=advert_key(url), source_id=source_id, url=url, title=f"Role {n}",
+                             fingerprint=str(n), outcome=outcome, drop_reason=reason, details=details,
+                             missed_days=missed_days, last_seen_at=utcnow())
+    record.created_at += timedelta(seconds=n)  # found in this order
+    db.session.add(record)
+    db.session.commit()
+    return record.id
+
+
+def test_dropped_adverts_are_listed_with_why(client, as_admin, add):
+    source = add()
+    _seen(source["id"], 1, reason="Senior role")
+    _seen(source["id"], 2, reason="AI check: Requires 5 years' experience.")
+    _seen(source["id"], 3, outcome="listed")
+    _seen(source["id"], 4, reason="Taken down before it was checked")
+    _seen(source["id"], 5, reason="AI check: Based in Brazil.", missed_days=2)  # since taken down
+    data = client.get(DROPPED, headers=as_admin).json["data"]
+    assert {(a["title"], a["source"], a["droppedBy"], a["reason"]) for a in data["adverts"]} == {
+        ("Role 1", "Acme", "other", "Senior role"),
+        ("Role 2", "Acme", "ai", "Requires 5 years' experience.")}
+    assert data["pagination"]["total"] == 2
+    assert data["adverts"][0]["url"] == "https://boards.greenhouse.io/acme/jobs/2"  # newest first
+
+    only_ai = client.get(f"{DROPPED}?dropped_by=ai", headers=as_admin).json["data"]["adverts"]
+    assert [a["title"] for a in only_ai] == ["Role 2"]
+    other = add(name="Other", address="other")
+    assert client.get(f"{DROPPED}?source={other['id']}", headers=as_admin).json["data"]["adverts"] == []
+    assert client.get(f"{DROPPED}?dropped_by=keyword", headers=as_admin).status_code == 400
+
+
+def test_a_dropped_advert_can_be_sent_for_review(client, as_admin, add):
+    from app import db
+    from app.models import CollectedAdvert, JobListing
+    source = add()
+    details = {"employer": "Acme Ltd", "title": "Graduate Trainee", "type": "graduate_programme",
+               "location": "Nairobi", "remote": False, "deadline": None,
+               "applyUrl": "https://acme.example/apply/2", "sourceUrl": "https://boards.greenhouse.io/acme/jobs/2",
+               "source": "Acme"}
+    by_ai = _seen(source["id"], 2, reason="AI check: Not entry-level.", details=details)
+    by_title = _seen(source["id"], 1, reason="Senior role")
+
+    response = client.post(f"{DROPPED}/{by_ai}/review", headers=as_admin)
+    assert response.status_code == 201, response.json
+    listing = db.session.get(JobListing, response.json["data"]["listingId"])
+    assert (listing.status, listing.title, listing.location, listing.apply_url, listing.added_by) == (
+        "pending", "Graduate Trainee", "Nairobi", "https://acme.example/apply/2", "admin:ops-admin")
+    record = db.session.get(CollectedAdvert, by_ai)
+    assert (record.outcome, record.listing_id, record.drop_reason) == ("listed", listing.id, None)
+
+    # Dropped before the AI check, it has only what the source gave.
+    listing = db.session.get(JobListing, client.post(f"{DROPPED}/{by_title}/review", headers=as_admin)
+                             .json["data"]["listingId"])
+    assert (listing.employer, listing.title, listing.source, listing.source_url) == (
+        "Acme Ltd", "Role 1", "Acme", "https://boards.greenhouse.io/acme/jobs/1")
+    assert client.get(DROPPED, headers=as_admin).json["data"]["adverts"] == []
+
+    again = client.post(f"{DROPPED}/{by_title}/review", headers=as_admin)
+    assert again.status_code == 409 and "Only a dropped advert" in again.json["message"]
+    assert client.post(f"{DROPPED}/nope/review", headers=as_admin).status_code == 404
+
+
+def test_a_dropped_advert_already_added_by_hand_is_linked_to_that_listing(client, as_admin, add):
+    from app import db
+    from app.models import CollectedAdvert
+    source = add()
+    advert = _seen(source["id"], 1, reason="Senior role")
+    by_hand = client.post("/api/v1/jobs/admin/listings", headers=as_admin, json={
+        "employer": "Acme Ltd", "title": "Role 1", "sourceUrl": "https://boards.greenhouse.io/acme/jobs/1"})
+    assert by_hand.status_code == 201, by_hand.json
+    response = client.post(f"{DROPPED}/{advert}/review", headers=as_admin)
+    assert response.status_code == 409 and response.json["existingId"] == by_hand.json["data"]["id"]
+    record = db.session.get(CollectedAdvert, advert)
+    assert (record.outcome, record.listing_id) == ("already_listed", by_hand.json["data"]["id"])
+
+
+def test_a_dropped_advert_whose_source_was_removed_is_added_by_hand(client, as_admin, add):
+    source = add()
+    advert = _seen(source["id"], 1, reason="Senior role")
+    client.delete(f"{SOURCES}/{source['id']}", headers=as_admin)
+    response = client.post(f"{DROPPED}/{advert}/review", headers=as_admin)
+    assert response.status_code == 409 and "add it as a listing by hand" in response.json["message"]
+
+
+@pytest.mark.parametrize("method, path", [("get", ""), ("post", "/x/review")])
+def test_dropped_adverts_are_for_administrators_only(client, consumer_token, method, path):
+    client.delete_cookie("access_token")
+    assert getattr(client, method)(DROPPED + path, json={}).status_code == 401
+    assert getattr(client, method)(DROPPED + path, json={}, headers=bearer(consumer_token)).status_code in (401, 403)
