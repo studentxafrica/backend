@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from app.models.base_model import BaseModel
 from werkzeug.security import generate_password_hash, check_password_hash
-from sqlalchemy import Boolean, Column, String, DateTime, Enum, false  # type: ignore
+from sqlalchemy import Boolean, Column, String, DateTime, Enum, false, true  # type: ignore
 from sqlalchemy.orm import relationship, mapped_column  # type: ignore
 import enum
 
@@ -48,6 +48,9 @@ class Consumer(BaseModel, db.Model):
     # Who last set it: existing_member, signup, profile or unsubscribe_link.
     marketing_consent_source = mapped_column(String(32), nullable=True, default=None)
     marketing_consent_updated_at = mapped_column(DateTime, nullable=True, default=None)
+    # Whether the Jobs tab may put the jobs that best fit this student's profile
+    # first. Students can turn it off (app/jobs/matching.py).
+    job_matching = mapped_column(Boolean, nullable=False, default=True, server_default=true())
 
     verification_requests = relationship(
         'VerificationRequest', back_populates='user', cascade='all, delete-orphan')
