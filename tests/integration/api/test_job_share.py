@@ -71,3 +71,18 @@ def test_text_from_the_advert_is_escaped(client, publish):
     html = client.get(f"{SHARE}/{job['id']}").get_data(as_text=True)
     assert "<script>alert(1)" not in html
     assert meta(html, "og:title") == "Intern &#34;&lt;script&gt;alert(1)&lt;/script&gt; at A &amp; B"
+
+
+def test_the_preview_is_also_given_as_json_for_the_web_apps_host(client, app, publish, act, add):
+    site = app.config["FRONTEND_URL"].rstrip("/")
+    job = publish(deadline=None, location="Mombasa")
+    response = client.get(f"{SHARE}/{job['id']}.json")
+    assert response.status_code == 200 and "max-age" in response.headers["Cache-Control"]
+    assert response.json == {"title": "Software Intern 1 at Safaricom",
+                             "description": "Internship · Mombasa · No closing date given",
+                             "image": f"{site}/logo.png", "url": f"{site}/jobs/{job['id']}", "closed": False}
+    assert act(job, "close").status_code == 200
+    assert client.get(f"{SHARE}/{job['id']}.json").json["closed"] is True
+    waiting = add(2)
+    response = client.get(f"{SHARE}/{waiting['id']}.json")
+    assert response.status_code == 404 and response.json["title"] == "Jobs on StudentX"
