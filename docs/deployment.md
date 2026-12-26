@@ -375,6 +375,25 @@ collection out (`app/jobs/samples.py`). It runs on development and staging
 only. Production's sources come from the reviewed employer list (STX-81),
 whose terms have been checked.
 
+**A presentation set.** `flask jobs demo` adds sample jobs in every state:
+live (with views, Apply clicks and two reports), waiting for review (added by
+hand, drafted by the AI check, flagged as asking for payment, missing details,
+and sent back by the link check or after 30 days), rejected and closed (by the
+deadline, by the employer taking it down, and by a reviewer). It also adds
+three paused sample sources and some adverts the checks left out. The
+employers are made up and apply links go to example.com. Running it again
+replaces the set; `--remove` takes it out without touching anything else.
+Development and staging only.
+
+```sh
+.venv/bin/flask --app wsgi jobs demo --students   # asks for a password for the five sample students
+```
+
+The sample students (`wanjiru.kamau@example.com` and four others, listed when
+it runs) show best matches first once `JOBS_MATCHING=true`: a computing
+student in Nairobi, commerce in Eldoret, nursing in Kisumu, one without a
+course, and one who has turned matching off.
+
 ### The AI check
 
 `flask jobs check-adverts` sends the adverts that passed the keyword check to

@@ -7,6 +7,8 @@
     flask jobs try-models --model M...      compare AI models on a sample of real adverts
     flask jobs sources                      list the sources and how their last runs went
     flask jobs add-sample-sources           add a sample of sources (development and staging only)
+    flask jobs demo [--students] [--remove] add (or remove) a presentation set of sample jobs
+                                            in every state (development and staging only)
 """
 import csv
 from datetime import datetime, timezone
@@ -103,6 +105,38 @@ def add_sample_sources_command():
             source.save()
         added += 1
     click.echo(f"Added {added} sample sources.")
+
+
+@jobs_cli.command("demo")
+@click.option("--students", is_flag=True, help="Also add sample students to sign in as. Asks for their password.")
+@click.option("--remove", "remove_only", is_flag=True, help="Take the presentation set out, and add nothing.")
+def demo_command(students, remove_only):
+    """
+    Add a presentation set of sample jobs, in every state, replacing the last
+    one. For development and staging; refused in production.
+    """
+    from app.jobs import demo
+    if not _not_production():
+        raise click.ClickException("This is production. The presentation set is for development and staging.")
+    if remove_only:
+        removed = demo.remove()
+        click.echo(f"Removed {removed['listings']} sample listings, {removed['sources']} sample sources "
+                   f"and {removed['students']} sample students.")
+        return
+    password = None
+    if students:
+        password = click.prompt("Password for the sample students (at least 8 characters)",
+                                hide_input=True, confirmation_prompt=True)
+        if len(password) < 8:
+            raise click.ClickException("The password needs at least 8 characters.")
+    added = demo.add(password)
+    listings = ", ".join(f"{count} {status}" for status, count in added["listings"].items())
+    click.echo(f"Added sample listings ({listings}), {added['sources']} paused sample sources "
+               f"and {added['left_out']} adverts left out by the checks.")
+    if added["students"]:
+        click.echo("Sample students, all with that password:")
+        for spec in demo.STUDENTS:
+            click.echo(f"  {spec['email']}")
 
 
 def _ago(moment: datetime) -> str:
