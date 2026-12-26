@@ -467,6 +467,21 @@ and this month's spending with each service against its limit (`journalctl -u
 studentx-jobs-check.service`). For staging, `studentx-jobs-check-staging`
 with the staging user and paths; staging can share the key or have its own.
 
+### Best matches first
+
+Signed-in students can see the jobs that suit their profile first: course,
+university, expected graduation, year of study and location, compared on this
+server (`app/jobs/matching.py`). Nothing is sent to another service, and
+employers never see it. It is off until the privacy notice covers it (STX-80).
+
+| Setting | Value |
+| --- | --- |
+| `JOBS_MATCHING` | `true` to switch it on; off when unset. Separate from the Jobs tab, which works either way, newest first |
+
+Once on, students can turn it off in Settings, and those whose profile lacks a
+course or graduation date are asked to add them. Restart the API after
+changing it.
+
 ## Transactional email (Mailtrap, then Brevo)
 
 Account and verification emails go out through Mailtrap. If Mailtrap
