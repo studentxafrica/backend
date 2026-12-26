@@ -5,12 +5,14 @@ Public responses only ever include listings an administrator has made live,
 and never who reviewed them or where they were collected from.
 """
 from flask import g, jsonify, request
+from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
 from sqlalchemy import case, func, or_
 
 from app import db, limiter
-from app.jobs import activity, service
+from app.jobs import activity, matching, service
 from app.jobs.service import DuplicateListing, JobError
 from app.models.job_activity import REPORT_REASONS, JobListingReport
+from app.models.consumer import Consumer
 from app.models.job_listing import JOB_STATUS, JOB_TYPES, JobListing
 from app.utils import roles_required
 
@@ -97,14 +99,40 @@ def _admin_view(listing: JobListing) -> dict:
     return _for_admin_all([listing])[0]
 
 
-def _paged(query):
-    """One page of a query, and the paging details to go with it."""
+def _page_args():
     page = min(max(request.args.get('page', 1, type=int) or 1, 1), MAX_PAGE)
     per_page = min(max(request.args.get('per_page', 20, type=int) or 20, 1), 100)
+    return page, per_page
+
+
+def _pagination(page, per_page, total):
+    return {"page": page, "perPage": per_page, "total": total,
+            "pages": max((total + per_page - 1) // per_page, 1)}
+
+
+def _paged(query):
+    """One page of a query, and the paging details to go with it."""
+    page, per_page = _page_args()
     total = query.order_by(None).count()
     rows = query.offset((page - 1) * per_page).limit(per_page).all()
-    return rows, {"page": page, "perPage": per_page, "total": total,
-                  "pages": max((total + per_page - 1) // per_page, 1)}
+    return rows, _pagination(page, per_page, total)
+
+
+def _paged_list(rows: list):
+    """One page of rows already in order."""
+    page, per_page = _page_args()
+    start = (page - 1) * per_page
+    return rows[start:start + per_page], _pagination(page, per_page, len(rows))
+
+
+def _viewer() -> Consumer | None:
+    """The signed-in student, if any. The jobs list is public."""
+    try:
+        verify_jwt_in_request(optional=True, locations=["cookies", "headers"])
+        identity = get_jwt_identity()
+    except Exception:
+        return None
+    return db.session.get(Consumer, identity) if identity else None
 
 
 # Public -----------------------------------------------------------------
@@ -113,7 +141,14 @@ def _paged(query):
 def list_jobs():
     """
     Open jobs. Filters: type (may be repeated), location, remote=true,
-    deadline_from and deadline_to. sort is newest (default) or deadline.
+    deadline_from and deadline_to. sort is best, newest or deadline.
+
+    best puts the jobs that fit the signed-in student's profile first (see
+    app/jobs/matching.py). It's the default when it can be used: matching is
+    switched on, and the student is signed in, hasn't turned it off and has a
+    complete enough profile. Otherwise newest is used instead. The response
+    says which order was used, and, when matching is switched on, why it
+    wasn't used (matching.status) and what the profile lacks (matching.missing).
     """
     query = service.open_listings()
 
@@ -136,18 +171,30 @@ def list_jobs():
     if deadline_to:
         query = query.filter(JobListing.deadline <= deadline_to)
 
-    newest = (JobListing.approved_at.desc(), JobListing.id)
-    sort = request.args.get('sort') or 'newest'
-    if sort == 'deadline':
-        # Soonest first, then those without a deadline.
-        query = query.order_by(JobListing.deadline.is_(None), JobListing.deadline, *newest)
-    elif sort == 'newest':
-        query = query.order_by(*newest)
-    else:
-        raise JobError("sort must be newest or deadline")
+    status, profile, matching_view = None, None, None
+    if matching.switched_on():
+        status, profile = matching.state_for(_viewer(), service.today())
+        matching_view = {"status": status, "missing": list(profile.missing) if profile else []}
 
-    rows, pagination = _paged(query)
-    return jsonify({"data": {"jobs": [_public(row) for row in rows], "pagination": pagination}}), 200
+    newest = (JobListing.approved_at.desc(), JobListing.id)
+    sort = request.args.get('sort') or ('best' if status == matching.ON else 'newest')
+    if sort not in ('best', 'newest', 'deadline'):
+        raise JobError("sort must be best, newest or deadline")
+    if sort == 'best' and status != matching.ON:
+        sort = 'newest'
+
+    if sort == 'best':
+        rows, pagination = _paged_list(matching.best_first(query.order_by(*newest).all(), profile))
+    else:
+        if sort == 'deadline':
+            # Soonest first, then those without a deadline.
+            query = query.order_by(JobListing.deadline.is_(None), JobListing.deadline, *newest)
+        else:
+            query = query.order_by(*newest)
+        rows, pagination = _paged(query)
+
+    return jsonify({"data": {"jobs": [_public(row) for row in rows], "pagination": pagination,
+                             "sort": sort, "matching": matching_view}}), 200
 
 
 @jobs.get('/<job_id>')

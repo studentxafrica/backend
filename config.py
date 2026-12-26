@@ -100,6 +100,11 @@ class Config:
     # sources can't be read (see app/jobs/collect/readers.py).
     RELIEFWEB_APPNAME = os.environ.get("RELIEFWEB_APPNAME")
 
+    # Show each signed-in student the jobs that best fit their profile first
+    # (app/jobs/matching.py). Off until the privacy notice covers it; the Jobs
+    # tab works either way, newest first.
+    JOBS_MATCHING = os.environ.get("JOBS_MATCHING", "").strip().lower() in ("1", "true", "yes", "on")
+
     # The AI services that check collected adverts and draft their summaries
     # (app/jobs/collect/check.py). JOBS_AI_MODELS lists models in order of
     # preference; those whose service has no key are skipped, and the next is
