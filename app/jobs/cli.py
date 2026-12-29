@@ -24,24 +24,26 @@ from app.jobs.collect.fetch import Fetcher
 from app.jobs.samples import SAMPLE_SOURCES
 from app.jobs.service import JobError, utcnow
 from app.jobs.sources import add_source, health
-from app.models.job_source import SOURCE_STATUS, JobSource
+from app.models.job_source import SOURCE_KINDS, SOURCE_STATUS, JobSource
 
 jobs_cli = AppGroup("jobs", help="Jobs: collecting adverts and managing where they come from.")
 
 
 @jobs_cli.command("collect")
 @click.option("--source", "names", multiple=True, help="Only this source (by name), even if paused. Repeatable.")
+@click.option("--kind", "kinds", multiple=True, type=click.Choice(sorted(SOURCE_KINDS)),
+              help="Only the active sources of this kind, such as feed. Repeatable.")
 @click.option("--delay", type=float, default=None, help="Seconds between requests to one site (default 5).")
-def collect_command(names, delay):
+def collect_command(names, kinds, delay):
     """
     Read job adverts from the sources, then close listings that are no longer
-    open and check apply links (not when sources are named). Run daily by a
-    timer; see docs/deployment.md.
+    open and check apply links (not when sources or kinds are named). Run
+    daily by a timer, and job feeds more often; see docs/deployment.md.
     """
     fetch = Fetcher(delay=delay) if delay is not None else Fetcher()
-    results = collect(list(names) or None, fetch=fetch)
+    results = collect(list(names) or None, fetch=fetch, kinds=list(kinds) or None)
     if not results:
-        click.echo("No sources to read." if not names else "No source has that name.")
+        click.echo("No source has that name." if names else "No sources to read.")
     for result in results:
         if result.error:
             click.echo(f"{result.source}: failed. {result.error}")
@@ -57,7 +59,7 @@ def collect_command(names, delay):
     if results:
         failed = sum(1 for r in results if r.error)
         click.echo(f"{len(results) - failed} of {len(results)} sources read.")
-    if names:
+    if names or kinds:
         return
 
     summary = upkeep.upkeep(fetch)

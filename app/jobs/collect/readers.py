@@ -7,8 +7,10 @@ from __future__ import annotations
 import html
 import json
 import re
+import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -319,10 +321,111 @@ def careers_page(source, fetch: Fetcher) -> list[Advert]:
     return adverts
 
 
+# Job feeds ----------------------------------------------------------------
+
+# Job feeds add their own fields to RSS and Atom, under various names. These
+# are the names, lowercased and without any namespace, read for each detail.
+_FEED_FIELDS = {
+    "employer": ("company", "companyname", "company_name", "employer", "hiringorganization", "organization",
+                 "organisation"),
+    "position": ("position", "jobtitle", "job_title"),
+    "location": ("location", "joblocation", "job_location", "city", "region"),
+    "deadline": ("expirydate", "expiry_date", "expires", "closingdate", "closing_date", "deadline", "validthrough"),
+    "experience": ("experience", "experiencerequired"),
+    "description": ("description", "encoded", "content", "summary"),
+}
+# Places that say nothing about where the job is.
+_NO_PLACE = {"all", "any", "anywhere", "various", "multiple", "multiple locations", "n/a", "-"}
+
+
+def _tag(element) -> str:
+    return element.tag.rsplit("}", 1)[-1].lower()
+
+
+def _fields(item) -> dict[str, str]:
+    """An item's child elements by plain lowercase name; the first of each name wins."""
+    values: dict[str, str] = {}
+    for child in item:
+        name = _tag(child)
+        if name == "link":
+            # Atom gives the address as an attribute; RSS as the text.
+            if child.get("href") and child.get("rel", "alternate") == "alternate":
+                values.setdefault("link", child.get("href"))
+            elif (child.text or "").strip():
+                values.setdefault("link", child.text.strip())
+        elif (child.text or "").strip():
+            values.setdefault(name, child.text.strip())
+    return values
+
+
+def _first(values: dict[str, str], detail: str) -> str | None:
+    return next((values[name] for name in _FEED_FIELDS[detail] if values.get(name)), None)
+
+
+def _feed_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return parsedate_to_datetime(value).date()
+    except (TypeError, ValueError, IndexError):
+        return _date(value)
+
+
+def _years_needed(value: str | None) -> int | None:
+    """The fewest years of experience asked for, from wording like "3 - 5 years"."""
+    match = re.match(r"\s*(\d{1,2})\b", value or "")
+    return int(match.group(1)) if match else None
+
+
+def feed(source, fetch: Fetcher) -> Adverts:
+    """
+    A job feed in RSS or Atom, such as a job board's published feed. Job
+    feeds hold only their newest adverts, so one dropping out of the feed
+    doesn't mean it was taken down. Contact details in the feed are not kept.
+    """
+    response = fetch.get(source.address.strip())
+    body = response.content
+    # Feeds have no need for document type declarations, which can make a
+    # small file expand into a huge one, so a feed with one is refused.
+    if re.search(rb"<!(DOCTYPE|ENTITY)", body[:5000], re.I):
+        raise SourceError("The feed declares a document type, which isn't accepted")
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError as error:
+        raise SourceError(f"The address doesn't give a readable RSS or Atom feed ({error})") from error
+    items = [element for element in root.iter() if _tag(element) in ("item", "entry")]
+    if _tag(root) not in ("rss", "feed", "rdf") and not items:
+        raise SourceError("The address doesn't give an RSS or Atom feed")
+
+    adverts = Adverts(complete=False)
+    for item in items:
+        values = _fields(item)
+        employer = text_of(_first(values, "employer"))
+        title = text_of(_first(values, "position") or values.get("title")) or ""
+        if employer and title.lower().endswith(f" at {employer.lower()}"):
+            title = title[: -len(employer) - 4].strip()
+        location = text_of(_first(values, "location"))
+        if location and location.strip().lower() in _NO_PLACE:
+            location = None
+        years = _years_needed(_first(values, "experience"))
+        adverts.append(Advert(
+            title=title,
+            url=values.get("link") or "",
+            employer=employer,
+            location=location,
+            remote=bool(re.search(r"\bremote\b", f"{location or ''} {title}", re.I)),
+            deadline=_feed_date(_first(values, "deadline")),
+            description=text_of(_first(values, "description")),
+            extra={"years_needed": years} if years is not None else {},
+        ))
+    return adverts
+
+
 READERS = {
     "greenhouse": greenhouse,
     "lever": lever,
     "workable": workable,
     "reliefweb": reliefweb,
     "careers_page": careers_page,
+    "feed": feed,
 }

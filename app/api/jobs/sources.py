@@ -52,7 +52,7 @@ def admin_sources():
 @jobs.post('/admin/sources')
 @roles_required('admin')
 def admin_add_source():
-    """Takes name, kind, address, and optionally employer and options ({"link_pattern": ...})."""
+    """Takes name, kind, address, and optionally employer and options ({"link_pattern": ...}, {"kenya_only": true})."""
     source = service.add_source(_body(), added_by=_reviewer())
     return jsonify({"message": "Source added", "data": _view(source)}), 201
 

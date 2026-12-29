@@ -16,10 +16,11 @@ _BOARD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 
 def _address(kind: str, value) -> str:
-    if kind == "careers_page":
-        address = _url("Careers page address")(value)
+    if kind in ("careers_page", "feed"):
+        label = "Careers page address" if kind == "careers_page" else "Feed address"
+        address = _url(label)(value)
         if not address:
-            raise JobError("Careers page address is required")
+            raise JobError(f"{label} is required")
         return address
     value = _text("Address", 1024, required=True)(value)
     if kind == "reliefweb":
@@ -36,11 +37,19 @@ def _options(value) -> dict:
     value = value or {}
     if not isinstance(value, dict):
         raise JobError("Options must be an object")
-    unknown = set(value) - {"link_pattern"}
+    unknown = set(value) - {"link_pattern", "kenya_only"}
     if unknown:
         raise JobError(f"Unknown option: {', '.join(sorted(unknown))}")
+    options = {}
     pattern = _text("Link pattern", 200)(value.get("link_pattern"))
-    return {"link_pattern": pattern} if pattern else {}
+    if pattern:
+        options["link_pattern"] = pattern
+    kenya_only = value.get("kenya_only", False)
+    if not isinstance(kenya_only, bool):
+        raise JobError("kenya_only must be true or false")
+    if kenya_only:
+        options["kenya_only"] = True
+    return options
 
 
 def _save(source: JobSource) -> JobSource:
