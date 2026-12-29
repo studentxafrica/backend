@@ -1,18 +1,9 @@
-from app import create_app, db, jwt_manager, file_handler
+from app import create_app, db, jwt_manager
 import click
-import os
-import dotenv
-from flask.cli import AppGroup
 from typing import List
 
-# Load .flaskenv if it exists
-dotenv.load_dotenv('.flaskenv')
-
-app = create_app(os.environ.get('FLASK_ENV') or 'default')
-app.logger.info(
-    f"Starting application in {os.environ.get('FLASK_ENV') or 'default'} mode "
-    f"at revision {app.config['REVISION']}."
-)
+# The environment comes from APP_ENV (see config.py).
+app = create_app()
 
 
 @app.context_processor

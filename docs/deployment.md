@@ -28,9 +28,50 @@ copy instead. See [staging.md](staging.md).
                     └──────────────────────────────────────────────────┘
 ```
 
-The backend service sets `FLASK_ENV=production` in its systemd unit, so it
-runs `ProductionConfig`. No Celery worker runs for StudentX, so background
-tasks (such as coupon CSV uploads) are queued but never processed.
+The checkout's `.env` sets `APP_ENV=production`, so the service, its timers
+and any command run in `~/backend` use the production settings (see
+"Settings and environments" below). No Celery worker runs for StudentX, so
+background tasks (such as coupon CSV uploads) are queued but never processed.
+
+### Settings and environments
+
+Each checkout keeps its settings in `~/backend/.env` (mode 600, never
+committed); `.env.example` lists every setting. `APP_ENV` picks the
+environment:
+
+| `APP_ENV` | Used by | Differences |
+|---|---|---|
+| `production` | `/home/studentx/backend` | Refuses to start without its database, Cloudinary and signing secrets |
+| `staging` | `/home/studentx-staging/backend` | Production's settings, and also requires the Mailtrap test inbox and staging's own addresses, so nothing reaches real people or links to the live sites |
+| `development` | developers' machines (the default) | Debug on; a local database if none is set |
+| `test` | the test suite | A throwaway database; no outside services |
+
+A setting in the process environment wins over `.env`. When one that an
+environment needs is missing, the app stops at startup and names it.
+`/healthz` reports the environment, and each deploy checks the new code starts
+in the one expected for its branch, so a `.env` without the right `APP_ENV`
+stops the deploy before the running service is touched.
+
+Older service files set `FLASK_ENV=production`; it is still read when
+`APP_ENV` isn't set, with a warning in the log, and can be removed from them.
+
+### Logs
+
+The API, its timers and commands log to standard error, which systemd keeps
+in the journal, rotated and searchable:
+
+```sh
+journalctl -u studentx-backend -f                  # follow the API
+journalctl -u studentx-backend -p warning --since today   # warnings and errors
+journalctl -u studentx-jobs-collect -n 50          # the last collection run
+```
+
+`LOG_LEVEL` sets how much is logged (`INFO` by default; `DEBUG` also shows
+each request to outside services). To keep a file as well, set `LOG_FILE` to
+an absolute path and rotate it with logrotate (`copytruncate` isn't needed:
+the app reopens the file when it is moved). Older versions wrote
+`~/backend/app_prod.log`; it is no longer written and can be archived or
+deleted.
 
 ### Backend deploys
 
@@ -169,8 +210,8 @@ To check or apply migrations by hand:
 
 ```sh
 cd ~/backend
-FLASK_ENV=production .venv/bin/alembic current        # expect 8d731acd55df or later
-FLASK_ENV=production .venv/bin/alembic upgrade head
+.venv/bin/alembic current        # expect 8d731acd55df or later
+.venv/bin/alembic upgrade head
 ```
 
 `.venv/bin/alembic downgrade -1` undoes the last one. `f3d1c0a7e2b9`
@@ -197,12 +238,268 @@ made in the admin portal; `flask drops set-venue-pin <drop-id>` sets the
 PIN a venue uses to mark passes as used.
 
 Run every `flask` and `alembic` command on the server as the app user, from
-`~/backend`, with the production settings; without `FLASK_ENV=production`
-they start with the development settings instead:
+`~/backend`; the checkout's `.env` gives them the right settings:
 
 ```sh
-FLASK_ENV=production .venv/bin/flask --app wsgi drops seed-studentxmas
+.venv/bin/flask --app wsgi drops seed-studentxmas
 ```
+
+## Collecting job adverts
+
+Every morning `flask jobs collect` reads the job sources. New adverts that
+pass a keyword check go to the AI check (below), which adds the suitable ones
+to the Jobs review queue in the admin portal with their details and a summary
+drafted. Nothing reaches students until an administrator approves it.
+
+**Sources** are managed in the admin portal (Jobs, then Sources): add, pause,
+resume, remove, or run one now to try it. Each source is one of:
+
+| Kind | Address to give |
+| --- | --- |
+| Greenhouse, Lever or Workable job board | the board's name in its address, e.g. `oneacrefund` from `boards.greenhouse.io/oneacrefund` |
+| ReliefWeb | a three-letter country code, e.g. `ken` |
+| Careers page | the page's full address |
+
+A careers page gives its structured job data if it has any. Otherwise it gives
+links whose text names a student role (internship, attachment, graduate,
+trainee and so on). If an employer's adverts are named plainly, set the
+source's link pattern to a part of the address all its adverts share, such as
+`/vacancies/`. Pages that are built in the browser, or that only link out to
+a separate recruitment site, find nothing; add the recruitment site instead.
+
+**What is passed on.** Only new or changed adverts. A keyword check first
+drops senior roles, roles outside Kenya (for job boards and ReliefWeb) and
+adverts whose deadline has passed. A changed advert whose listing is still
+waiting for review fills in its deadline and location. One that has been
+decided on is left alone.
+
+**Closing listings that are no longer open.** Students should never be sent
+to a role that has closed. Students stop seeing a listing at midnight
+(Nairobi time) on its deadline, even if the daily run fails. The daily run
+also does the following:
+
+- **Advert taken down.** When the source's readings on two different days
+  no longer have an advert, and none in between did, its listing closes, or
+  is rejected if it was still waiting for review. Reading a source again the
+  same day doesn't bring that forward. The admin portal gives the reason. If the advert comes back,
+  the listing goes back to the review queue. ReliefWeb only counts when it
+  sent every matching advert, not just the newest hundred. A careers page
+  that shows no adverts at all doesn't count, since that more often means
+  the page changed.
+- **Deadline passed.** The listing is marked closed, which also deals with
+  any reports about it.
+- **No deadline.** After 30 days live, the listing goes back to the review
+  queue so someone can check it's still open.
+- **Apply link not working.** Each live listing's apply link is checked once
+  a day. If the page isn't found, has been removed, shows an error, or the
+  site can't be reached, the admin portal shows it on the listing. After
+  three days in a row the listing goes back to the review queue. A site that
+  turns automated visitors away, or whose robots rules ask not to be
+  visited, is left alone, as that says nothing about the job.
+
+A listing back in the review queue is off the Jobs tab until it is approved
+again. Students who open its link are told it isn't open.
+
+**Being polite.** Each site's robots rules are followed, and requests to the
+same site are at least 5 seconds apart (longer if its rules ask). Requests
+identify themselves as `StudentXJobs/1.0 (+https://studentx.co.ke/jobs)`.
+The ReliefWeb API is the exception: its robots file closes it to all
+crawlers, and it is used instead under the app name ReliefWeb approves.
+
+**ReliefWeb app name.** ReliefWeb's API only answers approved app names.
+Request one with the short form linked from https://apidoc.reliefweb.int/#appname
+(a mix of the organisation's name, the purpose and some random characters);
+ReliefWeb replies by email. Then add it to `~/backend/.env` on the server as
+`RELIEFWEB_APPNAME=...` and restart the service. Until then, ReliefWeb
+sources fail with a message saying so. ReliefWeb's terms limit reusing
+content, so check them as part of the employer list (STX-81).
+
+**Failures.** A source that can't be read doesn't stop the others. Its last
+error shows in the admin portal, and after 3 failed runs in a row it is
+marked as failing, with a count on the Jobs screen.
+
+**The daily timer.** As the sudo user, create
+`/etc/systemd/system/studentx-jobs-collect.service`:
+
+```ini
+[Unit]
+Description=StudentX: collect job adverts
+After=network-online.target mariadb.service
+
+[Service]
+Type=oneshot
+User=studentx
+Group=studentx
+WorkingDirectory=/home/studentx/backend
+ExecStart=/home/studentx/backend/.venv/bin/flask --app wsgi jobs collect
+TimeoutStartSec=1h
+```
+
+and `/etc/systemd/system/studentx-jobs-collect.timer`:
+
+```ini
+[Unit]
+Description=StudentX: collect job adverts every morning
+
+[Timer]
+# 06:30 in Nairobi
+OnCalendar=*-*-* 03:30:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now studentx-jobs-collect.timer
+systemctl list-timers studentx-jobs-collect.timer   # when it runs next
+sudo systemctl start studentx-jobs-collect.service   # run it now
+journalctl -u studentx-jobs-collect.service -n 50    # what the last run printed
+```
+
+For staging, make the same two files named `studentx-jobs-collect-staging`,
+with the `studentx-staging` user and paths.
+
+**By hand**, as the app user from `~/backend`:
+
+```sh
+.venv/bin/flask --app wsgi jobs collect             # every active source, then the tidy-up above
+.venv/bin/flask --app wsgi jobs collect --source KRA  # just that source, without the tidy-up
+.venv/bin/flask --app wsgi jobs sources             # how each source's last run went
+```
+
+`flask jobs add-sample-sources` adds a sample of employers for trying
+collection out (`app/jobs/samples.py`). It runs on development and staging
+only. Production's sources come from the reviewed employer list (STX-81),
+whose terms have been checked.
+
+**A presentation set.** `flask jobs demo` adds sample jobs in every state:
+live (with views, Apply clicks and two reports), waiting for review (added by
+hand, drafted by the AI check, flagged as asking for payment, missing details,
+and sent back by the link check or after 30 days), rejected and closed (by the
+deadline, by the employer taking it down, and by a reviewer). It also adds
+three paused sample sources and some adverts the checks left out. The
+employers are made up and apply links go to example.com. Running it again
+replaces the set; `--remove` takes it out without touching anything else.
+Development and staging only.
+
+```sh
+.venv/bin/flask --app wsgi jobs demo --students   # asks for a password for the five sample students
+```
+
+The sample students (`wanjiru.kamau@example.com` and four others, listed when
+it runs) show best matches first once `JOBS_MATCHING=true`: a computing
+student in Nairobi, commerce in Eldoret, nursing in Kisumu, one without a
+course, and one who has turned matching off.
+
+### The AI check
+
+`flask jobs check-adverts` sends the adverts that passed the keyword check to
+an AI model and uses the answers (`app/jobs/collect/check.py`). Claude
+(Anthropic) is used first, and OpenAI if Claude can't take them
+(`app/jobs/collect/ai.py`):
+
+- **Only suitable adverts reach the review queue:** internships, attachments,
+  graduate programmes and entry-level roles in Kenya, or remote and open to
+  people in Kenya. The rest are dropped with the model's reason.
+- **Suitable ones arrive with a draft:** type, place, deadline, paid or unpaid,
+  courses and years of study, and a short summary in StudentX's words. What
+  the advert doesn't say is left blank. The admin portal marks these listings
+  as drafted automatically, and flags adverts that ask applicants to pay.
+- **Only the advert is sent:** its title, employer, place, deadline and text.
+  Nothing about students. Adverts collected with only a title (links on a
+  careers page) have their own page read once first, politely as above.
+- **Text in an advert can't change how it is handled:** it is marked as
+  material to assess, the model has no tools, and its answer is checked
+  before use. A summary carrying links or contact details is left out.
+
+Adverts go in one batch per run, at half the usual price. Answers come back
+when the service has worked through the batch, which can take up to a day
+(Claude's batches often finish within the hour), and are taken in by the
+next run after that. Until then the command says how far each batch has got. If the first
+model's service can't be reached, refuses the batch, or has reached its
+monthly limit, the adverts go to the next model in `JOBS_AI_MODELS`; if none
+can take them, they wait for the next run. An advert whose answer can't be
+used three times is listed without a draft, as it would be with no AI check.
+
+**Settings** in `~/backend/.env`:
+
+| Setting | Value |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Claude Console (platform.claude.com) > API keys |
+| `OPENAI_API_KEY` | OpenAI platform > API keys. Optional: without it, OpenAI models are skipped |
+| `JOBS_AI_MODELS` | optional, default `claude-haiku-5-5,gpt-6-luna`: the models to use, first choice first. Models whose service has no key are skipped. Others with prices in `app/jobs/collect/ai.py`: `claude-sonnet-5-5`, `claude-opus-5-5` |
+| `JOBS_AI_EFFORT` | optional, default `low`; `medium` or `high` think longer and cost more |
+| `ANTHROPIC_MONTHLY_LIMIT_USD`, `OPENAI_MONTHLY_LIMIT_USD` | optional, default `5` each. Spending per calendar month (UTC) with each service; once one is reached, its adverts go to the next model or wait for next month |
+
+With no key at all there is no AI check, and adverts that pass the keyword
+check go straight to review. Each limit counts a batch at the most it could
+cost until its real cost is known, so it is never overshot. As a second
+guard, set spending limits on the Claude Console and OpenAI accounts too.
+
+Changing which models are used, or their order, is a settings change. Using a
+model not yet listed in `app/jobs/collect/ai.py` means adding its prices
+there; using another service means adding a provider there.
+
+**Choosing the model.** Before relying on the drafts, compare models on real
+adverts (about 50; billed, under USD 1 for these three together):
+
+```sh
+.venv/bin/flask --app wsgi jobs try-models \
+    --model claude-haiku-5-5 --model gpt-6-luna --model claude-sonnet-5-5 --sample 50 --out ~/model-trial.csv
+```
+
+This asks each model about the same adverts and writes the answers side by
+side, with empty columns for marking whether each decision, the details and
+the summary are right. It changes no listings. Use `--seed` to pick the same
+adverts again later.
+
+**The hourly timer.** Make `studentx-jobs-check.service` like the collect
+service above, with
+
+```ini
+Description=StudentX: check collected job adverts
+ExecStart=/home/studentx/backend/.venv/bin/flask --app wsgi jobs check-adverts
+TimeoutStartSec=30m
+```
+
+and `studentx-jobs-check.timer` with
+
+```ini
+[Unit]
+Description=StudentX: check collected job adverts every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+then `sudo systemctl daemon-reload && sudo systemctl enable --now
+studentx-jobs-check.timer`. Each run prints what it listed, dropped and sent,
+and this month's spending with each service against its limit (`journalctl -u
+studentx-jobs-check.service`). For staging, `studentx-jobs-check-staging`
+with the staging user and paths; staging can share the key or have its own.
+
+### Best matches first
+
+Signed-in students can see the jobs that suit their profile first: course,
+university, expected graduation, year of study and location, compared on this
+server (`app/jobs/matching.py`). Nothing is sent to another service, and
+employers never see it. It is off until the privacy notice covers it (STX-80).
+
+| Setting | Value |
+| --- | --- |
+| `JOBS_MATCHING` | `true` to switch it on; off when unset. Separate from the Jobs tab, which works either way, newest first |
+
+Once on, students can turn it off in Settings, and those whose profile lacks a
+course or graduation date are asked to add them. Restart the API after
+changing it.
 
 ## Transactional email (Mailtrap, then Brevo)
 
@@ -255,8 +552,8 @@ the server's `.env`:
 
 Then:
 
-1. Restart the application, and run `FLASK_ENV=production .venv/bin/flask --app wsgi brevo sync --dry-run`
-   to see what will be sent, then `FLASK_ENV=production .venv/bin/flask --app wsgi brevo sync` to add every
+1. Restart the application, and run `.venv/bin/flask --app wsgi brevo sync --dry-run`
+   to see what will be sent, then `.venv/bin/flask --app wsgi brevo sync` to add every
    consenting member to the list.
 2. In Brevo > Settings > Webhooks, add a marketing webhook to
    `https://api.studentx.co.ke/api/v1/integrations/brevo/webhook` for the

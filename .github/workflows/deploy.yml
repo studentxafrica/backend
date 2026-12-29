@@ -62,6 +62,7 @@ jobs:
       BRANCH: ${{ github.ref_name }}
       DEPLOY_USER: ${{ github.ref_name == 'master' && 'studentx' || 'studentx-staging' }}
       SERVICE: ${{ github.ref_name == 'master' && 'studentx-backend' || 'studentx-backend-staging' }}
+      EXPECTED_ENV: ${{ github.ref_name == 'master' && 'production' || 'staging' }}
       HEALTH_URL: ${{ github.ref_name == 'master' && 'http://127.0.0.1:6060/healthz' || 'http://127.0.0.1:6061/healthz' }}
       PUBLIC_URL: ${{ github.ref_name == 'master' && 'https://api.studentx.co.ke' || 'https://staging.api.studentx.co.ke' }}
     steps:
@@ -95,7 +96,7 @@ jobs:
           ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=20 -o ServerAliveInterval=15 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "BRANCH=$BRANCH SERVICE=$SERVICE HEALTH_URL=$HEALTH_URL VERSION=$VERSION bash -s -- $GITHUB_SHA" \
+            "BRANCH=$BRANCH SERVICE=$SERVICE EXPECTED_ENV=$EXPECTED_ENV HEALTH_URL=$HEALTH_URL VERSION=$VERSION bash -s -- $GITHUB_SHA" \
             < deploy/remote-deploy.sh
 
       - name: Check the public endpoint
@@ -103,6 +104,7 @@ jobs:
           body=$(curl -fsS --max-time 10 "$PUBLIC_URL/healthz")
           echo "$body"
           echo "$body" | grep -q "\"$GITHUB_SHA\""
+          echo "$body" | python3 -c 'import json, sys; e = json.load(sys.stdin).get("environment"); sys.exit(None if e == sys.argv[1] else f"The public address reports {e}, not {sys.argv[1]}.")' "$EXPECTED_ENV"
           if [ -n "$VERSION" ]; then echo "$body" | grep -q "\"$VERSION\""; fi
 
       - name: Publish the release

@@ -5,7 +5,7 @@ changes and checking behaviour before it reaches students. It runs:
 
 | Part | Staging | Production |
 | --- | --- | --- |
-| API | This checkout, `FLASK_ENV=production`, gunicorn 23 with 3 workers (`GUNICORN_WORKERS`) and a 120 s timeout | Same |
+| API | This checkout, `APP_ENV=production`, gunicorn 23 with 3 workers (`GUNICORN_WORKERS`) and a 120 s timeout | Same |
 | Python | 3.12 | 3.12.3 |
 | Database | MariaDB 10.11, schema created from the models | MariaDB 10.11.14 |
 | Rate limits | Redis 7.0 | Redis 7.0.15 |

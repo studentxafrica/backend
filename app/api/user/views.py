@@ -158,6 +158,7 @@ def get_current_user_profile():
         'bio': user.bio,
         'isVerified': user.verified,
         'marketingEmails': user.marketing_consent,
+        'jobMatching': _job_matching(user),
         'verificationStatus': user.verification_status.value if user.verification_status.value else 'pending',
         'savedDeals': [{
             'id': saved.id,
@@ -682,6 +683,10 @@ def update_current_user_profile():
         'profile_picture': str
     }
 
+    # The profile form calls the university "university".
+    if 'university' in data and 'school' not in data:
+        data['school'] = data.pop('university')
+
     previous_email = user.email
     # Update user attributes
     for key, value in data.items():
@@ -714,6 +719,7 @@ def update_current_user_profile():
             'bio': user.bio,
             'isVerified': user.verified,
             'marketingEmails': user.marketing_consent,
+        'jobMatching': _job_matching(user),
         }
     }), 200
 
@@ -733,6 +739,26 @@ def update_marketing_emails():
     from app.brevo import sync_member_soon
     sync_member_soon(user.id, resubscribe=resubscribe)
     return jsonify({"data": {"marketingEmails": user.marketing_consent}}), 200
+
+
+def _job_matching(user: Consumer):
+    """Whether the Jobs tab puts this student's best matches first. None while
+    matching is switched off for everyone, so the setting isn't offered."""
+    from app.jobs import matching
+    return bool(user.job_matching) if matching.switched_on() else None
+
+
+@user.route('/me/job-matching', methods=['PUT'])
+@roles_required('consumer')
+def update_job_matching():
+    """Turn best matches first on or off for this student. Body: {"on": true|false}."""
+    user: Consumer = g.user
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get('on'), bool):
+        return jsonify({"message": "Send on as true or false"}), 400
+    user.job_matching = data['on']
+    user.save()
+    return jsonify({"data": {"jobMatching": user.job_matching}}), 200
 
 
 @user.route("/me/saved-offers", methods=["GET"])
