@@ -2,7 +2,8 @@
 Where job adverts are collected from, and what has been collected.
 
 A source is an employer's job board on Greenhouse, Lever or Workable, the
-ReliefWeb jobs API, or an employer's careers page. Administrators add, pause
+ReliefWeb jobs API, an employer's careers page, or a job feed (RSS or Atom)
+such as a job board publishes. Administrators add, pause
 and remove sources; `flask jobs collect` reads the active ones daily. See
 app/jobs/collect/.
 """
@@ -20,6 +21,7 @@ SOURCE_KINDS = {
     "workable": "Workable job board",
     "reliefweb": "ReliefWeb jobs",
     "careers_page": "Careers page",
+    "feed": "Job feed (RSS or Atom)",
 }
 SOURCE_STATUS = {"ACTIVE": "active", "PAUSED": "paused"}
 
@@ -39,13 +41,14 @@ class JobSource(BaseModel, db.Model):
     # Shown on listings as where they came from, so short and recognisable.
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
-    # The board's name on Greenhouse, Lever or Workable; the careers page's
-    # address; or, for ReliefWeb, the country code (e.g. "ken").
+    # The board's name on Greenhouse, Lever or Workable; the careers page's or
+    # feed's address; or, for ReliefWeb, the country code (e.g. "ken").
     address: Mapped[str] = mapped_column(String(1024), nullable=False)
     # The employer named on listings from this source. Boards and pages belong
-    # to one employer; ReliefWeb adverts name their own.
+    # to one employer; ReliefWeb and feed adverts usually name their own.
     employer: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    # Per-source settings, e.g. {"link_pattern": "/vacancies/"} for a careers page.
+    # Per-source settings: {"link_pattern": "/vacancies/"} for a careers page;
+    # {"kenya_only": true} for a feed whose adverts are all in Kenya.
     options: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=SOURCE_STATUS["ACTIVE"])
     added_by: Mapped[str | None] = mapped_column(String(128), nullable=True)

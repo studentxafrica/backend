@@ -43,6 +43,8 @@ log = logging.getLogger(__name__)
 UNSUITABLE_TITLE = re.compile(
     r"\b(senior|sr\.?|manager|director|head of|lead|principal|chief|vice president|vp|"
     r"executive|partner|specialist ii+|[5-9]\+? years|1\d\+? years)\b", re.I)
+# Adverts asking for this many years' experience or more aren't for recent graduates.
+TOO_EXPERIENCED = 3
 KENYA = re.compile(
     r"\b(kenya|kenyan|nairobi|mombasa|kisumu|nakuru|eldoret|thika|machakos|kakamega|nyeri|meru|"
     r"garissa|kitale|malindi|naivasha|kericho|kiambu|kilifi|lodwar|kakuma|dadaab|turkana|marsabit|isiolo)\b", re.I)
@@ -67,8 +69,11 @@ def unsuitable(advert: Advert, source: JobSource) -> str | None:
         return "Senior role"
     if advert.deadline and advert.deadline < today():
         return "Deadline has passed"
-    # Careers pages are Kenyan employers' own; boards and ReliefWeb can be anywhere.
-    if source.kind != "careers_page":
+    if (advert.extra.get("years_needed") or 0) >= TOO_EXPERIENCED:
+        return f"Asks for {TOO_EXPERIENCED} or more years' experience"
+    # Careers pages are Kenyan employers' own, as are feeds marked Kenya only;
+    # boards, ReliefWeb and other feeds can be anywhere.
+    if source.kind != "careers_page" and not (source.options or {}).get("kenya_only"):
         place = advert.location or ""
         in_kenya = bool(KENYA.search(place))
         # "Remote" on its own, or remote within Africa or anywhere, can be done from Kenya.
@@ -334,12 +339,15 @@ def collect_source(source: JobSource, fetch: Fetcher) -> Result:
     return result
 
 
-def collect(names: list[str] | None = None, fetch: Fetcher | None = None) -> list[Result]:
-    """Read every active source (or those named, even if paused)."""
+def collect(names: list[str] | None = None, fetch: Fetcher | None = None,
+            kinds: list[str] | None = None) -> list[Result]:
+    """Read every active source (or those named, even if paused, or the active ones of the kinds given)."""
     fetch = fetch or Fetcher()
     query = db.session.query(JobSource).order_by(JobSource.name)
     if names:
         query = query.filter(JobSource.name.in_(names))
     else:
         query = query.filter(JobSource.status == SOURCE_STATUS["ACTIVE"])
+    if kinds:
+        query = query.filter(JobSource.kind.in_(kinds))
     return [collect_source(source, fetch) for source in query.all()]

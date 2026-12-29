@@ -45,6 +45,9 @@ def test_adding_a_source(client, as_admin, add):
     ({"kind": "careers_page", "address": "bank.example/careers"}, "full web address"),
     ({"kind": "careers_page", "address": None}, "Careers page address is required"),
     ({"kind": "reliefweb", "address": "Kenya"}, "three-letter country code"),
+    ({"kind": "feed", "address": "jobs.example/feed.xml"}, "full web address"),
+    ({"kind": "feed", "address": ""}, "Feed address is required"),
+    ({"options": {"kenya_only": "yes"}}, "kenya_only must be true or false"),
     ({"name": ""}, "Name is required"),
     ({"options": {"depth": 3}}, "Unknown option: depth"),
 ])
@@ -124,7 +127,7 @@ def test_failing_sources_come_first_and_are_counted(client, as_admin, add, fake_
     assert [(s["name"], s["health"]) for s in data["sources"]] == [("Bad", "failing"), ("Good", "working")]
     assert data["failing"] == 1
     assert data["sources"][0]["lastError"].startswith("Nothing at https://boards-api.greenhouse.io/v1/boards/bad/jobs")
-    assert {k["value"] for k in data["kinds"]} == {"greenhouse", "lever", "workable", "reliefweb", "careers_page"}
+    assert {k["value"] for k in data["kinds"]} == {"greenhouse", "lever", "workable", "reliefweb", "careers_page", "feed"}
 
 
 @pytest.mark.parametrize("method, path", [("get", ""), ("post", ""), ("put", "/x"), ("delete", "/x"), ("post", "/x/run")])

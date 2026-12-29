@@ -259,6 +259,7 @@ resume, remove, or run one now to try it. Each source is one of:
 | Greenhouse, Lever or Workable job board | the board's name in its address, e.g. `oneacrefund` from `boards.greenhouse.io/oneacrefund` |
 | ReliefWeb | a three-letter country code, e.g. `ken` |
 | Careers page | the page's full address |
+| Job feed (RSS or Atom) | the feed's full address, e.g. `https://www.myjobmag.co.ke/aggregate_feed.xml` |
 
 A careers page gives its structured job data if it has any. Otherwise it gives
 links whose text names a student role (internship, attachment, graduate,
@@ -267,8 +268,21 @@ source's link pattern to a part of the address all its adverts share, such as
 `/vacancies/`. Pages that are built in the browser, or that only link out to
 a separate recruitment site, find nothing; add the recruitment site instead.
 
+**Job feeds.** Many job boards publish a feed of their newest adverts, and
+any RSS or Atom feed of jobs can be added as a source, with no code needed
+for each board. The usual job fields are read whatever the feed calls them
+(company or employer, location or city, expiry date or closing date, and
+so on), and contact details are left out. Tick "All its jobs are in Kenya"
+for a Kenyan board whose adverts don't always name a town, so they aren't
+dropped as being outside Kenya. A feed holds only the newest adverts (a few
+hours' worth on a busy board), so feeds are read every two hours by their
+own timer (below), and an advert dropping out of the feed doesn't close its
+listing. Before adding a board's feed, check that the board publishes it
+for others to use, and that its terms allow showing its adverts.
+
 **What is passed on.** Only new or changed adverts. A keyword check first
-drops senior roles, roles outside Kenya (for job boards and ReliefWeb) and
+drops senior roles, adverts asking for three or more years' experience,
+roles outside Kenya (for job boards and ReliefWeb) and
 adverts whose deadline has passed. A changed advert whose listing is still
 waiting for review fills in its deadline and location. One that has been
 decided on is left alone.
@@ -362,11 +376,41 @@ journalctl -u studentx-jobs-collect.service -n 50    # what the last run printed
 For staging, make the same two files named `studentx-jobs-collect-staging`,
 with the `studentx-staging` user and paths.
 
+**The job feeds timer.** Feeds are read every two hours, without the
+tidy-up. Create `/etc/systemd/system/studentx-jobs-feeds.service` like the
+collect one, with
+
+```ini
+Description=StudentX: read job feeds
+ExecStart=/home/studentx/backend/.venv/bin/flask --app wsgi jobs collect --kind feed
+TimeoutStartSec=30m
+```
+
+and `/etc/systemd/system/studentx-jobs-feeds.timer`:
+
+```ini
+[Unit]
+Description=StudentX: read job feeds every two hours
+
+[Timer]
+OnCalendar=*-*-* 00/2:15:00 UTC
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+then `sudo systemctl daemon-reload && sudo systemctl enable --now
+studentx-jobs-feeds.timer`. A feed source added later in the admin portal
+is picked up by the same timer.
+
 **By hand**, as the app user from `~/backend`:
 
 ```sh
 .venv/bin/flask --app wsgi jobs collect             # every active source, then the tidy-up above
 .venv/bin/flask --app wsgi jobs collect --source KRA  # just that source, without the tidy-up
+.venv/bin/flask --app wsgi jobs collect --kind feed   # every active job feed, without the tidy-up
 .venv/bin/flask --app wsgi jobs sources             # how each source's last run went
 ```
 
